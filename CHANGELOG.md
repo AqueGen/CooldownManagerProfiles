@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.2](https://github.com/AqueGen/CooldownManagerProfiles/compare/v2.3.1...v2.3.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **toc:** support 12.1.7 (interface 120107) ([#19](https://github.com/AqueGen/CooldownManagerProfiles/issues/19)) ([cd54e14](https://github.com/AqueGen/CooldownManagerProfiles/commit/cd54e14d5cb758cbaa3effa624215f241cfea20f))
+
 ## [2.3.1](https://github.com/AqueGen/CooldownManagerProfiles/compare/v2.3.0...v2.3.1) (2026-10-08)
 
 
