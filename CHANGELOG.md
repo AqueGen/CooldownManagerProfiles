@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0](https://github.com/AqueGen/CooldownManagerProfiles/compare/v2.3.2...v3.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* load layouts without a reload and use one simple window ([#21](https://github.com/AqueGen/CooldownManagerProfiles/issues/21))
+
+### Features
+
+* load layouts without a reload and use one simple window ([#21](https://github.com/AqueGen/CooldownManagerProfiles/issues/21)) ([a825982](https://github.com/AqueGen/CooldownManagerProfiles/commit/a8259820e9535712d5bee0d1fe1acac94180b35d))
+
 ## [2.3.2](https://github.com/AqueGen/CooldownManagerProfiles/compare/v2.3.1...v2.3.2) (2026-12-02)
 
 
