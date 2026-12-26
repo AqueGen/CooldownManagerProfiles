@@ -699,7 +699,7 @@ pages.share = {
                 if not uuid then return say(false, reason) end
             end
             local ok, message, stored = ns.ApplyImport(import, uuid, self.replace)
-            say(ok, message)
+            say(ok, ok and "" or message)
             if not ok then return end
             imported = { uuid = uuid, stored = stored, message = message }
             import, self.text = nil, ""
@@ -941,6 +941,7 @@ function ns.ShowPage(key)
     if key ~= page then
         pages[page]:show(false)
         scroll:SetVerticalScroll(0)
+        frame.message:SetText("")
     end
     page = key
     for _, other in ipairs(ORDER) do UI.PaintNav(pages[other].nav, other == key and "selected" or "normal") end
