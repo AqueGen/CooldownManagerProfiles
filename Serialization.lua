@@ -150,13 +150,22 @@ function ns.ImportConflicts(import, uuid)
     return names
 end
 
+local function replaceTarget(set, entry, used)
+    local tag = ns.EntryLayouts(entry)[1].tag
+    for _, present in ipairs(set.layouts[entry.class] or {}) do
+        local first = ns.EntryLayouts(present)[1]
+        if not used[present] and present.name == entry.name and first and first.tag == tag then return present end
+    end
+end
+
+-- the third result is a list of { class, entry } as they stand in the set now
 function ns.ApplyImport(import, uuid, replace)
     local set = ns.db.globalProfiles[uuid]
     if not set then return false, "This set does not exist." end
+    local used, stored = {}, {}
     for _, entry in ipairs(import.entries) do
-        local index = position(uuid, entry)
-        if index and replace then
-            local present = set.layouts[entry.class][index]
+        local present = replace and replaceTarget(set, entry, used)
+        if present then
             present.data, present.spec, present.modified = entry.data, entry.spec, time()
         else
             local name, n = entry.name, 2
@@ -164,14 +173,15 @@ function ns.ApplyImport(import, uuid, replace)
                 name, n = ("%s (%d)"):format(ns.Shorten(entry.name, 45), n), n + 1
             end
             set.layouts[entry.class] = set.layouts[entry.class] or {}
-            table.insert(set.layouts[entry.class], {
-                name = name, spec = entry.spec, data = entry.data, created = time(), modified = time(),
-            })
+            present = { name = name, spec = entry.spec, data = entry.data, created = time(), modified = time() }
+            table.insert(set.layouts[entry.class], present)
         end
+        used[present] = true
+        stored[#stored + 1] = { class = entry.class, entry = present }
     end
     set.modified = time()
     if ns.RefreshUI then ns.RefreshUI() end
-    return true, ("Imported %d layouts into %s."):format(#import.entries, set.name)
+    return true, ("Imported %d %s into %s."):format(#import.entries, #import.entries == 1 and "layout" or "layouts", set.name), stored
 end
 
 ---------------------------------------------------------------------------

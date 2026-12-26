@@ -56,6 +56,13 @@ end
 -- Boxes and rows, drawn from the top on every refresh
 ---------------------------------------------------------------------------
 
+local function paintBox(owner)
+    local rule = UI.PaintGroup(owner, owner.title)
+    rule:ClearAllPoints()
+    rule:SetPoint("TOPLEFT", PAD, -35)
+    rule:SetPoint("TOPRIGHT", -PAD, -35)
+end
+
 local boxes, rows = {}, {}
 local boxCount, rowCount, cursor = 0, 0, 0
 local box
@@ -101,10 +108,7 @@ local function openBox(title, buttons, note)
     local used = setButtons(box, buttons or {}, -8)
     if note then used = PAD + box.note:GetStringWidth() + GAP end
     box.title:SetWidth(CONTENT_W - PAD - used - 4)
-    local rule = UI.PaintGroup(box, box.title)
-    rule:ClearAllPoints()
-    rule:SetPoint("TOPLEFT", PAD, -35)
-    rule:SetPoint("TOPRIGHT", -PAD, -35)
+    paintBox(box)
     box.height = 40
     box:Show()
 end
@@ -122,6 +126,7 @@ local function addRow(height)
         row.name = newText(row, "GameFontHighlight", T.text)
         row.name:SetWordWrap(false)
         row.sub = newText(row, "GameFontHighlightSmall", T.muted)
+        row.sub:SetSpacing(3)
         row.rule = row:CreateTexture(nil, "ARTWORK")
         row.rule:SetColorTexture(unpack(T.divider))
         row.rule:SetPoint("TOPLEFT", PAD, 0)
@@ -244,7 +249,7 @@ end
 local function open(ask)
     dialog.ask = ask
     dialog.title:SetText(ask.title)
-    UI.PaintGroup(dialog.box, dialog.title)
+    paintBox(dialog.box)
     dialog.box:SetBackdropBorderColor(unpack(T.control))
     dialog.yes:SetText(ask.yes)
     dialog.name:SetText(ask.name or "")
@@ -279,11 +284,13 @@ local function buildDialog()
     dialog.box:SetWidth(400)
     dialog.box:SetPoint("TOP", 0, -150)
     dialog.title = newText(dialog.box, "GameFontNormal", T.title)
-    dialog.title:SetPoint("TOPLEFT", PAD, -12)
+    dialog.box.title = dialog.title
+    dialog.title:SetPoint("TOPLEFT", PAD, -13)
     dialog.title:SetWidth(400 - 2 * PAD)
     dialog.title:SetWordWrap(false)
     dialog.text = newText(dialog.box, "GameFontHighlightSmall", T.muted)
     dialog.text:SetWidth(400 - 2 * PAD)
+    dialog.text:SetSpacing(3)
 
     local function label(text)
         local fs = newText(dialog.box, "GameFontHighlightSmall", T.text)
@@ -344,11 +351,11 @@ local function share(title, entries)
 end
 
 local function askLoadSet(set)
-    local lost = ns.LayoutsLostBy(set.uuid)
+    local lost, unsaved = ns.LayoutsLostBy(set.uuid)
     if #lost == 0 then return run(ns.LoadGlobalProfile, set.uuid) end
     open({
-        title = ("Load all of \"%s\"?"):format(set.name),
-        text = "These layouts are not in the set and leave this character: " .. table.concat(lost, ", ") .. ". Save them first if you still need them.",
+        title = set.isPreset and ("Load all layouts by %s?"):format(set.author) or ("Load all of \"%s\"?"):format(set.name),
+        text = "This removes from this character:\n\n- " .. table.concat(lost, "\n- ") .. (unsaved and "\n\nSave what you still need first." or ""),
         yes = LOAD,
         accept = function() return ns.LoadGlobalProfile(set.uuid, true) end,
     })
@@ -420,7 +427,7 @@ end
 local function drawCurrent(blob, active)
     local count = blob and #blob.layouts or 0
     local spec = ns.CurrentTag() and select(2, ns.TagInfo(ns.CurrentTag())) or ""
-    openBox(("In use now: %s %s"):format(spec, className(ns.GetClassToken())), nil, ("%d of %d slots"):format(count, Blob.MAX_LAYOUTS))
+    openBox(("On this character: %s %s"):format(spec, className(ns.GetClassToken())), nil, ("%d of %d slots"):format(count, Blob.MAX_LAYOUTS))
     if not blob then
         noteRow("The Cooldown Manager is not loaded yet.")
     elseif not active then
@@ -526,7 +533,7 @@ end
 local function drawCopies()
     local list, active = ns.GetProfileList(), ns.GetActiveProfileName()
     if #list < 2 then return end
-    openBox("Copies of this character (/cm save)")
+    openBox("Copies of all layouts here (/cm save)")
     for _, copy in ipairs(list) do
         local row = {}
         if copy.name ~= active then
@@ -542,7 +549,7 @@ local function drawCopies()
                 askDelete(copy.name, "Only this copy goes away. The game keeps what it has now.", function() return ns.DeleteProfile(copy.name) end)
             end }
         end
-        layoutRow(copy.name, copy.name == active and "In use, follows your changes" or date("Saved on %Y-%m-%d", copy.modified), row, copy.name == active)
+        layoutRow(copy.name, copy.name == active and "Kept up to date with this character" or date("Saved on %Y-%m-%d", copy.modified), row)
     end
     closeBox()
 end
@@ -567,20 +574,20 @@ pages.layouts = {
     draw = function()
         local own = shownClass == ns.GetClassToken()
         local blob = ns.CurrentBlob()
-        local active = blob and ns.CurrentTag() and Blob.ActiveFor(blob, ns.CurrentTag())
+        local active = blob and ns.ActiveLayout(blob)
         cursor = 22 + GAP
         if own then
             drawCurrent(blob, active)
         else
-            openBox(className(shownClass))
-            noteRow(("You can share these layouts and sort them. To load them, log in on a character of this class: %s."):format(className(shownClass)))
+            openBox("Layouts for another class")
+            noteRow("Here you can share, rename and delete layouts. To load them, log in on a character of this class.")
             closeBox()
         end
         local sets = ns.GetGlobalProfileList()
         for _, set in ipairs(sets) do drawSet(set, own, active) end
         if #sets == 0 then
             openBox("My layouts")
-            noteRow("Nothing saved yet. Press \"Save my current layout\" to keep the layout you use now. All your characters of this class can load it.")
+            noteRow("Nothing saved yet. Layouts you save appear here, on all your characters.")
             closeBox()
         end
         for _, set in ipairs(ns.GetPresetProfileList()) do drawSet(set, own, active) end
@@ -621,7 +628,7 @@ local function describeImport()
         byClass[entry.class] = byClass[entry.class] + 1
     end
     local count = #import.entries
-    local text = count == 1 and ("1 layout: %s, %s %s"):format(import.entries[1].name, import.entries[1].spec, className(order[1]))
+    local text = count == 1 and ("1 layout: %s (%s %s)"):format(import.entries[1].name, import.entries[1].spec, className(order[1]))
         or #order == 1 and ("%d layouts for %s"):format(count, className(order[1]))
         or ("%d layouts for %d classes"):format(count, #order)
     if import.skipped > 0 then text = text .. (". %d cannot be read and will be left out"):format(import.skipped) end
@@ -681,7 +688,7 @@ pages.share = {
         self.replace = true
         self.mode:Select("replace")
         self.modeLabel = newText(content, "GameFontHighlightSmall", T.text)
-        self.modeLabel:SetText("Same names")
+        self.modeLabel:SetText("If it exists")
         self.go = UI.Button(content, "Import", 90, true)
         self.go:SetScript("OnClick", function()
             local uuid = self.uuid
@@ -690,10 +697,10 @@ pages.share = {
                 uuid, reason = ns.CreateGlobalProfile(self.setName:GetText():match("^%s*(.-)%s*$"))
                 if not uuid then return say(false, reason) end
             end
-            local ok, message = ns.ApplyImport(import, uuid, self.replace)
+            local ok, message, stored = ns.ApplyImport(import, uuid, self.replace)
             say(ok, message)
             if not ok then return end
-            imported = { uuid = uuid, entries = import.entries, message = message }
+            imported = { uuid = uuid, stored = stored, message = message }
             import, self.text = nil, ""
             self.paste:SetText("")
             self.paste:ClearFocus()
@@ -709,7 +716,7 @@ pages.share = {
         self:show()
         if shared then
             openBox(("Share: %s"):format(shared.title))
-            noteRow("Press Ctrl+C to copy the text, then send it. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import reads only the first layout, this addon reads all."))
+            noteRow("Press Ctrl+C to copy the text, then send it. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import takes only the first one."))
             place(self.out, PAD, 2, 32)
             if self.out.value ~= shared.text then
                 self.out:Fill(shared.text)
@@ -725,15 +732,13 @@ pages.share = {
             noteRow(self.reason).sub:SetTextColor(unpack(T.tick))
         elseif imported then
             local mine = {}
-            for _, entry in ipairs(imported.entries) do
-                if entry.class == ns.GetClassToken() then mine[#mine + 1] = entry end
+            for _, item in ipairs(imported.stored) do
+                if item.class == ns.GetClassToken() then mine[#mine + 1] = item end
             end
             local row = noteRow(imported.message)
             row.sub:SetWidth(INNER_W - 130)
-            local only = #mine == 1 and imported.uuid
-            local index, entry
-            if only then index, entry = ns.FindSetLayout(only, mine[1].class, mine[1].name, ns.EntryLayouts(mine[1])[1].tag) end
-            setButtons(row, { index and { text = "Load it", width = 76, click = function() run(ns.LoadLayout, only, entry.class or ns.GetClassToken(), entry) end }
+            local uuid = imported.uuid
+            setButtons(row, { #mine == 1 and { text = "Load it", width = 76, click = function() run(ns.LoadLayout, uuid, mine[1].class, mine[1].entry) end }
                 or { text = "Show in Layouts", width = 110, click = function() ns.ShowPage("layouts") end } }, 0)
             row:SetHeight(26)
             box.height = box.height + 8
@@ -804,7 +809,7 @@ pages.settings = {
         cursor = 0
         openBox("One set on all my characters")
         noteRow("Choose a set, and a character that does not have its layouts asks at login if it should load them.")
-        local options = { { text = "Off", value = "" } }
+        local options = { { text = "Off (no set)", value = "" } }
         for _, option in ipairs(setOptions()) do options[#options + 1] = option end
         for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = preset.name, value = preset.uuid } end
         self.sync:SetOptions(options)
@@ -816,14 +821,14 @@ pages.settings = {
         self.muted:SetChecked(ns.IsAutoSyncMuted())
         closeBox()
 
-        openBox("Window")
+        openBox("Minimap")
         place(self.minimap, PAD, 4, 28)
         self.minimap:SetChecked(ns.db.settings.showMinimap)
         closeBox()
 
         openBox("About")
         local preset = ns.presets[ns.presetOrder[1]]
-        noteRow(("The ready-made layouts are by %s. The website, press Ctrl+C to copy:"):format(preset.author))
+        noteRow(("The ready-made layouts are by %s. Website (press Ctrl+C to copy):"):format(preset.author))
         self.link:Fill(preset.url)
         place(self.link, PAD, 2, 32)
         noteRow("|cFF4C8FD9Made|r |cFFFFD700in Ukraine|r")

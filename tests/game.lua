@@ -20,13 +20,14 @@ function M.start(build, stored, saved)
     local function reload()
         local blob = ns.Blob.Read(game.stored)
         game.layouts, game.active = {}, nil
+        lm.layouts = game.layouts
         for _, layout in ipairs(blob.layouts) do game.layouts[layout.id] = layout end
         local best = ns.Blob.ActiveFor(blob, 20 + game.spec)
-        game.active = best and best.id
+        game.active = game.pick or best and best.id
         if game.breakLoad then game.layouts[next(game.layouts)] = nil end
         if onChanged then onChanged() end
     end
-    function lm:IsLoaded() return game.layouts ~= nil end
+    function lm:IsLoaded() error("stores a field, taints") end
     function lm:EnumerateLayouts() return pairs(game.layouts) end
     function lm:GetActiveLayoutID() return game.active end
     function lm:HasPendingChanges() return game.pending end
@@ -38,7 +39,7 @@ function M.start(build, stored, saved)
         UnitClass = function() return "Paladin", "PALADIN", 2 end,
         GetClassInfo = function(id) if CLASSES[id] then return CLASSES[id][1], CLASSES[id][2] end end,
         GetSpecializationInfoForClassID = function(id, spec) return 1, SPECS[id] and SPECS[id][spec] end,
-        GetSpecialization = function() return game.spec end,
+        C_SpecializationInfo = { GetSpecialization = function() return game.spec end },
         InCombatLockdown = function() return game.combat end,
         ReloadUI = function() game.reloads = game.reloads + 1 end,
         time = os.time, CopyTable = deepCopy, CANCEL = "Cancel",

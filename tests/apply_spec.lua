@@ -38,7 +38,16 @@ describe("loading in 12.2", function()
 
     it("replaces everything with a whole set and marks it as loaded", function()
         local game, ns = Game.start(NEW, mine(), saved(entry("Keys", HOLY), entry("Tank", PROT)))
-        assert.same({ "Mine" }, ns.LayoutsLostBy("set"))
+        local lost, unsaved = ns.LayoutsLostBy("set")
+        assert.same({ "Mine (not saved)" }, lost)
+        assert.is_true(unsaved)
+        assert.is_true((ns.SaveCurrentLayout(ns.CreateGlobalProfile("Backup"), "Other name")))
+        lost, unsaved = ns.LayoutsLostBy("set")
+        assert.same({ "Mine (saved in Backup)" }, lost)
+        assert.is_false(unsaved)
+        game.db.globalProfiles.b = { name = "B", layouts = { PALADIN = { entry("Mine", HOLY) } } }
+        for uuid, set in pairs(game.db.globalProfiles) do if set.name == "Backup" then game.db.globalProfiles[uuid] = nil end end
+        assert.same({ "Mine (changed after you saved it)" }, (ns.LayoutsLostBy("set")))
         assert.is_true(ns.LoadGlobalProfile("set"))
         assert.equal("Keys,Tank", names(ns))
         local char = game.db.characters["Tester-Realm"]
@@ -197,6 +206,32 @@ describe("copies of a character", function()
         assert.equal(1, #ns.Blob.Read(own.Raid.data).layouts)
     end)
 
+    it("are not overwritten by layouts that failed the check", function()
+        local game, ns = Game.start(NEW, mine(), copies())
+        game.breakLoad = true
+        assert.is_false((ns.LoadProfile("Raid")))
+        ns.SyncFromBlizzard(true)
+        local own = game.db.profiles["Tester-Realm"]
+        assert.equal(mine(), own.Default.data)
+        assert.equal("Raid", game.db.activeProfile["Tester-Realm"])
+    end)
+
+    it("cannot be undone into a copy that was deleted", function()
+        local game, ns = Game.start(NEW, mine(), copies())
+        ns.LoadProfile("Raid")
+        assert.is_true(ns.DeleteProfile("Default"))
+        assert.is_false((ns.Undo()))
+        assert.equal("Raid", game.db.activeProfile["Tester-Realm"])
+    end)
+
+    it("come back when the active one is missing in the saved data", function()
+        local data = copies()
+        data.activeProfile["Tester-Realm"] = "Gone"
+        local game = Game.start(NEW, mine(), data)
+        assert.equal(mine(), game.db.profiles["Tester-Realm"].Gone.data)
+        assert.equal(layout("Raid", HOLY), game.db.profiles["Tester-Realm"].Raid.data)
+    end)
+
     it("refuse data of another class", function()
         local data = copies()
         data.profiles["Tester-Realm"].Raid.data = layout("Shadow", 53)
@@ -225,11 +260,29 @@ describe("copies of a character", function()
     end)
 end)
 
+describe("the layout in use", function()
+    it("is the one the game took when the string names none", function()
+        local both = str({ 5, {}, { [HOLY] = { [4] = { { 1 } }, [5] = { { 2 } } } }, { [4] = "First", [5] = "Second" } })
+        local game, ns = Game.start(NEW, mine(), { profiles = { ["Tester-Realm"] = { Default = { data = mine() }, Raid = { data = both } } }, activeProfile = { ["Tester-Realm"] = "Default" } })
+        game.pick = 5
+        assert.is_true((ns.LoadProfile("Raid")))
+        assert.equal("Second", ns.CurrentLayout().name)
+    end)
+end)
+
 describe("old name overrides", function()
-    it("are read, go into the string on a load and are cleared", function()
+    it("never beat a name the game has", function()
+        local data = saved(entry("Keys", HOLY))
+        data.layoutNameOverrides = { ["Tester-Realm"] = { [1] = "Keys" } }
+        local game, ns = Game.start(NEW, mine(), data)
+        ns.LoadLayout("set", "PALADIN", game.db.globalProfiles.set.layouts.PALADIN[1])
+        assert.equal("Mine,Tank,Keys", names(ns))
+    end)
+
+    it("name a layout without a name, go into the string on a load and are cleared", function()
         local data = saved(entry("Keys", HOLY))
         data.layoutNameOverrides = { ["Tester-Realm"] = { [1] = "Renamed" } }
-        local game, ns = Game.start(NEW, mine(), data)
+        local game, ns = Game.start(NEW, str({ 5, { [HOLY] = 1 }, { [HOLY] = { { { 7 } } }, [PROT] = { [2] = { { 8 } } } }, { [2] = "Tank" } }), data)
         assert.equal("Renamed,Tank", names(ns))
         ns.LoadLayout("set", "PALADIN", game.db.globalProfiles.set.layouts.PALADIN[1])
         assert.equal("Renamed,Tank,Keys", names(ns))

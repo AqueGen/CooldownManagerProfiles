@@ -144,6 +144,17 @@ describe("ApplyImport", function()
         assert.equal(3, #entries)
         assert.same({ 2 }, ns.Blob.Read(entries[1].data).layouts[1].body[1])
     end)
+
+    it("keeps two layouts with the same name and gives back what it stored", function()
+        local uuid = ns.CreateGlobalProfile("Twins")
+        local import = ns.ReadImport(str({ 5, {}, { [HOLY] = { { { 1 } }, { { 2 } } } }, { "Raid", "Raid" } }))
+        local ok, _, stored = ns.ApplyImport(import, uuid, true)
+        local entries = ns.db.globalProfiles[uuid].layouts.PALADIN
+        assert.is_true(ok)
+        assert.same({ "Raid", "Raid (2)" }, { entries[1].name, entries[2].name })
+        assert.equal(entries[2], stored[2].entry)
+        assert.equal("PALADIN", stored[2].class)
+    end)
 end)
 
 describe("ShareString", function()

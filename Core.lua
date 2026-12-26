@@ -3,6 +3,7 @@ local addonName, ns = ...
 
 ns.PREFIX_COLOR = "|cFF00CCFF"
 ns.DB_VERSION = 4
+ns.HOT_LOAD = select(4, GetBuildInfo()) >= 120200
 
 -- State
 ns.db = nil

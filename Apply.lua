@@ -3,14 +3,12 @@ local _, ns = ...
 
 local Blob = ns.Blob
 
-ns.HOT_LOAD = select(4, GetBuildInfo()) >= 120200
-
 local NOT_READY = "The Cooldown Manager is not loaded yet. Try again in a moment."
 local UNSAVED = "Blizzard's Cooldown Manager window has unsaved changes. Save or discard them first."
 local FAILED = "The game did not take the layouts. Check the Cooldown Manager before you try again."
 
 function ns.CurrentTag()
-    local spec = GetSpecialization()
+    local spec = C_SpecializationInfo.GetSpecialization()
     return spec and ns.GetClassID() * 10 + spec or nil
 end
 
@@ -20,14 +18,28 @@ function ns.CurrentBlob()
     if not blob then return nil, reason end
     local overrides = ns.db.layoutNameOverrides[ns.charKey] or {}
     for _, layout in ipairs(blob.layouts) do
-        layout.name = overrides[layout.id] or layout.name
+        layout.name = layout.name or overrides[layout.id]
     end
     return blob
 end
 
+-- Without an active entry in the string the game takes any layout of the spec, so ask it first.
+function ns.ActiveLayout(blob)
+    local tag, lm = ns.CurrentTag(), ns.GetLayoutManager()
+    if not tag then return nil end
+    if lm and lm.layouts then
+        local id = lm:GetActiveLayoutID()
+        if not id then return nil end
+        for _, layout in ipairs(blob.layouts) do
+            if layout.id == id and layout.tag == tag then return layout end
+        end
+    end
+    return Blob.ActiveFor(blob, tag)
+end
+
 function ns.WhyBlocked()
     local lm = ns.GetLayoutManager()
-    if not ns.charKey or not ns.dataLoaded or not lm or not lm:IsLoaded()
+    if not ns.charKey or not ns.dataLoaded or not lm or not lm.layouts
         or not C_CooldownViewer.IsCooldownViewerAvailable() then
         return NOT_READY
     end
@@ -42,7 +54,7 @@ local function rememberBookkeeping()
     return function()
         ns.db.activeProfile[key] = copy
         char.activeGlobalProfile, char.autoSyncApplied, char.autoSyncMuted = set, applied, muted
-    end
+    end, copy
 end
 
 local function gameRuns(data, blob)
@@ -51,8 +63,9 @@ local function gameRuns(data, blob)
     local lm, count = ns.GetLayoutManager(), 0
     for _ in lm:EnumerateLayouts() do count = count + 1 end
     local tag = ns.CurrentTag()
-    local wanted = tag and Blob.ActiveFor(blob, tag)
-    return count == #blob.layouts and (not tag or lm:GetActiveLayoutID() == (wanted and wanted.id))
+    local wanted = tag and blob.active[tag]
+    if wanted == 0 then wanted = nil elseif not wanted then return count == #blob.layouts end
+    return count == #blob.layouts and lm:GetActiveLayoutID() == wanted
 end
 
 local function write(data, blob)
@@ -91,15 +104,15 @@ function ns.Apply(request, reloadNow)
         return true
     end
 
-    local before, data, restore = C_CooldownViewer.GetLayoutData(), Blob.Write(blob), rememberBookkeeping()
+    local before, data, restore, copy = C_CooldownViewer.GetLayoutData(), Blob.Write(blob), rememberBookkeeping()
     if request.before then request.before() end
     local ok = write(data, blob)
     if ok then
         if request.done then request.done() end
-    else
+    elseif C_CooldownViewer.GetLayoutData() ~= data then
         restore()
     end
-    if ns.HOT_LOAD then ns.undo = { label = request.label, before = before, after = C_CooldownViewer.GetLayoutData(), restore = restore } end
+    if ns.HOT_LOAD then ns.undo = { label = request.label, before = before, after = C_CooldownViewer.GetLayoutData(), restore = restore, copy = copy } end
     if ns.RefreshUI then ns.RefreshUI() end
     if not ok then return false, FAILED end
     if not ns.HOT_LOAD then ReloadUI() end
@@ -178,17 +191,37 @@ local function buildSet(uuid)
     return Blob.Put({ layouts = {}, active = {} }, entries, { classID = ns.GetClassID(), replaceAll = true })
 end
 
+local function savedState(layout)
+    local older
+    for _, set in ipairs(ns.GetGlobalProfileList()) do
+        for _, entry in ipairs(ns.GetGlobalProfile(set.uuid).layouts[ns.GetClassToken()] or {}) do
+            for _, other in ipairs(ns.EntryLayouts(entry)) do
+                if other.tag == layout.tag then
+                    if Blob.Same(other.body, layout.body) then return "saved in " .. set.name, true end
+                    older = older or entry.name == layout.name
+                end
+            end
+        end
+    end
+    return older and "changed after you saved it" or "not saved", false
+end
+
+-- returns the lines to show, and true when at least one of the layouts is saved nowhere
 function ns.LayoutsLostBy(uuid)
-    local current, new, lost = ns.CurrentBlob(), buildSet(uuid), {}
-    if not current or not new then return lost end
+    local current, new, lost, unsaved = ns.CurrentBlob(), buildSet(uuid), {}, false
+    if not current or not new then return lost, unsaved end
     for _, layout in ipairs(current.layouts) do
         local kept = false
         for _, other in ipairs(new.layouts) do
             kept = kept or other.tag == layout.tag and other.name == layout.name
         end
-        if not kept then lost[#lost + 1] = ns.LayoutName(layout) end
+        if not kept then
+            local state, saved = savedState(layout)
+            unsaved = unsaved or not saved
+            lost[#lost + 1] = ("%s (%s)"):format(ns.LayoutName(layout), state)
+        end
     end
-    return lost
+    return lost, unsaved
 end
 
 function ns.LoadGlobalProfile(uuid, reloadNow)

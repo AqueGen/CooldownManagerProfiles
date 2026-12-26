@@ -84,6 +84,7 @@ function ns.DeleteProfile(name)
         return false, "Cannot delete active profile. Switch first."
     end
     ns.db.profiles[ns.charKey][name] = nil
+    if ns.undo and ns.undo.copy == name then ns.undo = nil end
     if ns.RefreshUI then ns.RefreshUI() end
     return true
 end
@@ -113,14 +114,14 @@ function ns.SyncFromBlizzard(silent)
     ns.EnsureCharTables()
     local active = ns.db.activeProfile[ns.charKey]
     local meta = ns.CaptureLayoutMeta()
-    if not active then
-        active = "Default"
+    if not active or not ns.db.profiles[ns.charKey][active] then
+        active = active or "Default"
         ns.db.profiles[ns.charKey][active] = {
             data = data, created = time(), modified = time(),
             layoutInfo = meta,
         }
         ns.db.activeProfile[ns.charKey] = active
-        if not silent then ns.Print("Created 'Default' profile from Blizzard state.") end
+        if not silent then ns.Print(("Created the copy \"%s\" from the layouts in the game."):format(active)) end
     else
         ns.db.profiles[ns.charKey][active].data = data
         ns.db.profiles[ns.charKey][active].modified = time()
@@ -334,8 +335,7 @@ end
 function ns.CurrentLayout()
     local blob, reason = ns.CurrentBlob()
     if not blob then return nil, reason end
-    local tag = ns.CurrentTag()
-    return tag and Blob.ActiveFor(blob, tag), "This character uses Blizzard's default layout. Change something in the Cooldown Manager first."
+    return ns.ActiveLayout(blob), "This character uses Blizzard's default layout. Change something in the Cooldown Manager first."
 end
 
 function ns.SaveCurrentLayout(uuid, name)
@@ -378,7 +378,7 @@ function ns.SyncBlizzardToGlobalProfile(uuid)
     profile.modified = time()
     ns.MarkSetApplied(uuid)
     if ns.RefreshUI then ns.RefreshUI() end
-    return true, ("Saved %d layouts to %s."):format(#entries, profile.name)
+    return true, ("Saved %d %s to %s."):format(#entries, #entries == 1 and "layout" or "layouts", profile.name)
 end
 
 ---------------------------------------------------------------------------

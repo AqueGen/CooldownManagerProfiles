@@ -10,7 +10,7 @@ Colors, borders and spacing come from the LibVelvet-1.0 copy in `Libs/` (`Tokens
 
 - 600 x 620, one size, movable, one scrolling column. Menu on the left: Layouts, Share, Settings.
 - The footer shows the result of the last action on the left and Undo on the right. Undo is there only while it can work.
-- A question opens as a dialog inside the window, over a dark shade. Its text names what will be lost.
+- A question opens as a dialog inside the window, over a dark shade. Its text names what will be lost, one layout per line, and says which of them are saved.
 
 ## Layouts page
 

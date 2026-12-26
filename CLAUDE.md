@@ -13,7 +13,7 @@ WoW addon: save, switch, and share Cooldown Manager layout profiles.
 - **NEVER** call methods directly on Blizzard UI frames (e.g. `viewer:RefreshData()`, `viewer:CacheLayoutSettings()`). This taints the frame's cached data.
 - **USE** Blizzard's C API functions (e.g. `C_CooldownViewer.SetLayoutData()`) — these are C-level and handle internal notifications without taint.
 - **Loading a layout** goes only through `ns.Apply` in `Apply.lua`. From 12.2 it calls `C_CooldownViewer.SetLayoutData(data, true)`: the game reloads its own layouts at once, and a scan on the 12.2 PTR (out of combat) found no new tainted key. Before 12.2 the call has no reload argument, so `ReloadUI()` must follow it.
-- Allowed reads on Blizzard's layout manager: `IsLoaded`, `EnumerateLayouts`, `GetActiveLayoutID`, `HasPendingChanges`. Never `GetCurrentSpecTag` (it stores a field) and never a method that changes layouts (`RemoveLayout`, `CreateLayoutsFromSerializedData`, `SaveLayouts`).
+- Allowed reads on Blizzard's layout manager: the field `layouts`, `EnumerateLayouts`, `GetActiveLayoutID`, `HasPendingChanges`. Never `IsLoaded` or `GetCurrentSpecTag` (both store a field, so the value is tainted) and never a method that changes layouts (`RemoveLayout`, `CreateLayoutsFromSerializedData`, `SaveLayouts`).
 - Tainted values on Blizzard frame fields persist until overwritten by secure (C-level) code or `/reload`.
 
 ### Lua Compatibility
