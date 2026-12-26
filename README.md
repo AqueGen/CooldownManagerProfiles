@@ -5,18 +5,16 @@
 [![License](https://img.shields.io/badge/License-All%20rights%20reserved-lightgrey.svg)](LICENSE)
 [![WoW Version](https://img.shields.io/badge/WoW-12.0.1+-brightgreen)](https://worldofwarcraft.com)
 
-Unlimited profiles for the Blizzard Cooldown Manager with global template library, cross-character profiles, and full import/export.
+Keeps your layouts of Blizzard's Cooldown Manager and loads them on any character: which icons stand there and in what order.
 
 ## Features
 
-- **Global Profiles** — Create account-wide profiles that store layouts organized by class. Load any profile onto any character and it automatically applies the layouts for your current class.
-- **Template Library** — Save individual layouts into a reusable template library organized by class and spec. Drag templates into profiles or use them standalone.
-- **Import / Export** — Full import/export support for profiles, class layouts, individual layouts, and raw CDM strings. Share setups with friends or back them up.
-- **Conflict Resolution** — When importing a profile or class layouts that already exist, choose to create a copy or overwrite.
-- **Sync from Blizzard** — Capture your current in-game Blizzard CDM layouts into a profile with one click.
-- **Load to Blizzard** — Push profile layouts for your current class back into the Blizzard Cooldown Manager.
-- **Minimap Button** — Quick access via minimap icon (left-click to open, right-click for settings).
-- **Resizable UI** — Three-column layout with drag-to-resize.
+- **Save** - keep the layout you use now in a set. A set is shared by all your characters and holds layouts for every class.
+- **Load** - put one layout next to the ones you have, or load the whole set for your class. On patch 12.2 it happens at once, with Undo. On earlier patches the game needs a reload, and the addon asks first.
+- **Ready-made layouts** - layouts by Luxthos for every class and spec.
+- **Share** - turn a layout or a set into a text, or import one. The text is a plain Cooldown Manager string. Texts from older versions of the addon still work.
+- **One set on all characters** - optional: at login a character that does not have the layouts of the chosen set asks if it should load them.
+- **Minimap button** - left-click opens the window.
 
 ## Installation
 
@@ -30,41 +28,26 @@ Type `/cm` to open the main window.
 
 ## Slash Commands
 
-| Command            | Description                                  |
-| ------------------ | -------------------------------------------- |
-| `/cm`              | Toggle the main window                       |
-| `/cm save <name>`  | Save current Blizzard CDM state as a profile |
-| `/cm load <name>`  | Load a profile (replaces Blizzard layouts)   |
-| `/cm list`         | List all profiles and stored layouts         |
-| `/cm import`       | Open the import window                       |
-| `/cm export`       | Quick-export the active Blizzard layout      |
-| `/cm settings`     | Open the addon settings panel                |
-| `/cm help`         | Show available commands                      |
+| Command            | Description                                                                     |
+| ------------------ | ------------------------------------------------------------------------------- |
+| `/cm`              | Open or close the window                                                        |
+| `/cm save <name>`  | Copy all layouts of this character under a name                                 |
+| `/cm load <name>`  | Load such a copy, or a set with this name (replaces this character's layouts)   |
+| `/cm list`         | List copies, sets and the layouts in the game                                   |
+| `/cm import`       | Open the Share page (`/cm export` does the same)                                |
+| `/cm settings`     | Open the Settings page                                                          |
+| `/cm help`         | Show the commands                                                               |
 
-## UI Overview
+## Text formats
 
-The main window is split into three columns:
-
-- **Left — Profiles**: Your global profiles. Click to select, use inline Rename/Delete buttons, or create a new profile with the "New" button.
-- **Center — Profile Contents**: Layouts stored in the selected profile, grouped by class. Below that, your current Blizzard CDM layouts with sync/load controls.
-- **Right — Template Library**: Individual saved layouts you can add to any profile. Import CDM strings here.
-
-## Import / Export Formats
-
-| Prefix   | Type           | Description                                  |
-| -------- | -------------- | -------------------------------------------- |
-| `CM2P:`  | Global Profile | All class layouts in a profile               |
-| `CM2C:`  | Class Layouts  | Layouts for one class from a profile         |
-| `CM2L:`  | Single Layout  | One individual layout                        |
-| `CM2T:`  | Template       | One template from the library                |
-| `1\|...` | Raw CDM        | Blizzard Cooldown Manager serialized string  |
+Sharing gives a plain Cooldown Manager string (`1|...`). Import also reads the texts of older versions: `CM2P:`, `CM2C:`, `CM2L:` and `CM2T:`.
 
 ## Data Storage
 
 All data is stored in `CooldownManagerProfilesDB` (WoW SavedVariables):
 
-- **Account-wide**: Global profiles, template library
-- **Per-character**: Active profile selection, Blizzard layout snapshots, stored layouts
+- **Account-wide**: your sets, templates from older versions, settings
+- **Per character**: copies made with `/cm save`
 
 ## Migrating from CooldownMaster
 
@@ -81,5 +64,5 @@ To migrate manually:
 
 ## Requirements
 
-- World of Warcraft: The War Within (Retail 12.0.x)
+- World of Warcraft Retail
 - Blizzard Cooldown Manager must be available (ships with the game)

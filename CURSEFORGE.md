@@ -7,59 +7,48 @@ CurseForge editor: switch to **Markdown** mode, then paste the Description secti
 
 ## Summary
 
-Unlimited profiles for the Blizzard Cooldown Manager. Save, organize, and share your layouts across all characters — with templates, import/export, and auto-sync on login.
+Keeps your Cooldown Manager layouts and loads them on any character. Share them as text or start from ready-made ones.
 
 ---
 
 ## Description (paste into CurseForge in Markdown mode)
 
-Cooldown Manager Profiles adds a full profile and template system on top of the built-in Cooldown Manager. Never lose a layout again — back up, organize, and share across all your characters.
+Cooldown Manager Profiles keeps your layouts of Blizzard's Cooldown Manager: which icons stand there and in what order. Save a layout once and load it on any character of that class.
 
-### The Problem
+### Why
 
-Blizzard's Cooldown Manager limits you to 5 layouts per character with no way to share them between characters, back them up, or organize them by class and spec.
+The game gives each character 5 layouts and no way to use them on another character.
 
 <!-- TODO: Add 1-2 screenshots of the main window here -->
 
-### Profiles
+### Save and load
 
-- Create account-wide profiles that store layouts organized by class
-- Load any profile onto any character — the addon automatically applies the right layouts for your current class
-- Automatically load your active profile on login (optional, account-wide setting)
-- Works alongside the native Cooldown Manager — doesn't replace it
+- Save the layout you use now with one button. Your sets are shared by all your characters.
+- Load one layout and keep the others, or load a whole set for your class.
+- On patch 12.2 a layout loads at once, no /reload, and you can undo it. On earlier patches the game needs a reload, and the addon asks first.
+- Nothing loads in combat. A layout you pick during a fight loads when the fight ends.
 
-### Templates
+### Share
 
-- Save individual layouts into a reusable template library
-- Templates are organized by class and spec
-- Add any template to any profile
+- Turn a layout or a set into a text and send it.
+- Paste a text to import it. Plain Cooldown Manager strings and texts from older versions both work.
+- If a name is already taken, choose to replace it or keep both.
 
-### Import & Export
+### One set on all characters
 
-- Share full profiles, per-class setups, or individual layouts as text strings
-- Import raw Cooldown Manager strings directly
-- Smart conflict resolution when importing into existing profiles
+Choose a set in Settings, and a character that does not have its layouts asks at login if it should load them.
 
-### Sync with Blizzard
+### Commands
 
-- Capture your current in-game layouts into a profile with one click
-- Push profile layouts back into the Cooldown Manager
-- Non-destructive — your Blizzard layouts are never modified without your action
-
-### Interface
-
-- Three-column resizable window with inline rename and delete
-- Minimap button — left-click to open, right-click for settings
-- Slash commands for quick access: `/cm`, `/cm save`, `/cm load`, `/cm import`, `/cm export`
+`/cm` opens the window. `/cm save <name>`, `/cm load <name>`, `/cm list`, `/cm import` and `/cm settings` work too.
 
 ### Requirements
 
-- World of Warcraft: The War Within (Retail 12.0.x)
-- Blizzard Cooldown Manager (ships with the game)
+- World of Warcraft Retail
 
-### Preset Profiles
+### Ready-made layouts
 
-The addon includes built-in preset profiles from well-known content creators. If you are a content creator and would like your Cooldown Manager layouts included as a preset, open an issue on [GitHub](https://github.com/AqueGen/CooldownManagerProfiles/issues) and we'll add it to a future release.
+The addon includes layouts by Luxthos for every class. If you are a content creator and would like your Cooldown Manager layouts included, open an issue on [GitHub](https://github.com/AqueGen/CooldownManagerProfiles/issues) and we'll add it to a future release.
 
 ### Feedback & Bugs
 

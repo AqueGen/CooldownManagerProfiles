@@ -1,2572 +1,951 @@
 -- Copyright (c) 2026 AqueGen. All rights reserved. See LICENSE.
 local _, ns = ...
 
----------------------------------------------------------------------------
--- Constants
----------------------------------------------------------------------------
+local Blob = ns.Blob
+local UI = LibStub("LibVelvet-1.0")
+local T, GAP, PAD = UI.T, UI.GAP, UI.PAD
 
-local DEFAULT_WIDTH = 900
-local DEFAULT_HEIGHT = 680
-local MIN_WIDTH = 800
-local MIN_HEIGHT = 500
-local MAX_WIDTH = 1200
-local MAX_HEIGHT = 1000
-local ROW_HEIGHT = 24
-local PADDING = 10
+local WIDTH, HEIGHT = 600, 620
+local TITLE_H, FOOTER_H, MENU_W = 30, 34, 108
+local GUTTER = 14
+local CONTENT_W = WIDTH - MENU_W - PAD - GUTTER - 6
+local INNER_W = CONTENT_W - 2 * PAD
+local BUTTON_W = { Load = 62, ["Load all"] = 62, Share = 50, Rename = 58, Delete = 52 }
+local NEW_SET = "new"
 
--- Column width ratios (left / center / right)
-local COL_LEFT   = 0.25
-local COL_CENTER = 0.40
--- COL_RIGHT fills the remainder
-
-local COLOR_TITLE   = "|cFF00CCFF"
-local COLOR_DIM     = "|cFF888888"
-local COLOR_GREEN   = "|cFF00FF00"
-local COLOR_RED     = "|cFFFF4444"
-local COLOR_YELLOW  = "|cFFFFCC00"
-local COLOR_ORANGE  = "|cFFFF9933"
-local COLOR_BLUE    = "|cFF4488FF"
-
-local CLASS_COLORS = {
-    WARRIOR     = "C79C6E", PALADIN     = "F58CBA", HUNTER      = "ABD473",
-    ROGUE       = "FFF569", PRIEST      = "FFFFFF", DEATHKNIGHT = "C41F3B",
-    SHAMAN      = "0070DE", MAGE        = "69CCF0", WARLOCK     = "9482C9",
-    MONK        = "00FF96", DRUID       = "FF7D0A", DEMONHUNTER = "A330C9",
-    EVOKER      = "33937F",
-}
-
-local CLASS_DISPLAY = {
-    WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter",
-    ROGUE = "Rogue", PRIEST = "Priest", DEATHKNIGHT = "Death Knight",
-    SHAMAN = "Shaman", MAGE = "Mage", WARLOCK = "Warlock",
-    MONK = "Monk", DRUID = "Druid", DEMONHUNTER = "Demon Hunter",
-    EVOKER = "Evoker",
-}
-
--- Pre-computed class sort order (index in CLASS_TOKENS)
-local TOKEN_ORDER = { UNKNOWN = 999 }
-for i, t in ipairs(ns.CLASS_TOKENS) do TOKEN_ORDER[t] = i end
+local frame, scroll, content, dialog
+local page = "layouts"
+local shownClass
+local pages, dirty = {}, false
+local shared, import, imported
 
 ---------------------------------------------------------------------------
--- Helpers
+-- Small parts
 ---------------------------------------------------------------------------
 
-local function CreateBackdropFrame(name, parent, width, height)
-    local f = CreateFrame("Frame", name, parent, "BackdropTemplate")
-    f:SetSize(width, height)
-    f:SetBackdrop({
-        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
-        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-        tile = true, tileEdge = true, tileSize = 32, edgeSize = 32,
-        insets = { left = 8, right = 8, top = 8, bottom = 8 },
-    })
-    f:SetBackdropColor(0.08, 0.08, 0.12, 0.95)
-    return f
-end
-
-local function CreateBtn(parent, text, w, h)
-    local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    btn:SetSize(w or 60, h or 20)
-    btn:SetText(text)
-    return btn
-end
-
---- Frameless colored text button for row actions
-local function CreateTextBtn(parent, text, r, g, b, w, h)
-    local btn = CreateFrame("Button", nil, parent)
-    btn:SetSize(w or 40, h or 18)
-
-    local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    fs:SetPoint("CENTER", 0, 0)
-    fs:SetText(text)
-    fs:SetTextColor(r, g, b)
-    btn:SetFontString(fs)
-    btn._normalColor = {r, g, b}
-
-    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetAllPoints()
-    hl:SetColorTexture(1, 1, 1, 0.12)
-    hl:SetBlendMode("ADD")
-
-    btn:SetScript("OnDisable", function(self)
-        self:GetFontString():SetTextColor(0.4, 0.4, 0.4)
-    end)
-    btn:SetScript("OnEnable", function(self)
-        local c = self._normalColor
-        self:GetFontString():SetTextColor(c[1], c[2], c[3])
-    end)
-
-    return btn
-end
-
-local function CreateSectionHeader(parent, text)
-    local header = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    header:SetText(COLOR_YELLOW .. text .. "|r")
-    return header
-end
-
---- Colorize a specTag with its class color
-local function ColorizeSpecTag(specTag)
-    if not specTag or specTag == "" then return COLOR_DIM .. "?|r" end
-    specTag = tostring(specTag)
-    local cls = ns.ClassTokenFromSpecTag(specTag)
-    if cls then return "|cFF" .. CLASS_COLORS[cls] .. specTag .. "|r" end
-    return COLOR_DIM .. specTag .. "|r"
-end
-
---- Custom dropdown widget (label + trigger button + popup list)
-local function CreateCustomDropdown(parent, labelText)
-    local container = CreateFrame("Frame", nil, parent)
-    container:SetHeight(22)
-
-    local label = container:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    label:SetPoint("LEFT", 0, 0)
-    label:SetWidth(72)
-    label:SetJustifyH("LEFT")
-    label:SetText(labelText)
-
-    local trigger = CreateFrame("Button", nil, container, "BackdropTemplate")
-    trigger:SetPoint("LEFT", label, "RIGHT", 4, 0)
-    trigger:SetPoint("RIGHT", container, "RIGHT", 0, 0)
-    trigger:SetHeight(22)
-    trigger:SetBackdrop({
-        bgFile = "Interface\\Buttons\\White8x8",
-        edgeFile = "Interface\\Buttons\\White8x8",
-        edgeSize = 1,
-    })
-    trigger:SetBackdropColor(0.1, 0.1, 0.15, 0.8)
-    trigger:SetBackdropBorderColor(0.3, 0.3, 0.4, 1)
-
-    local selectedText = trigger:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    selectedText:SetPoint("LEFT", 6, 0)
-    selectedText:SetPoint("RIGHT", -16, 0)
-    selectedText:SetJustifyH("LEFT")
-
-    local arrow = trigger:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    arrow:SetPoint("RIGHT", -4, 0)
-    arrow:SetText(COLOR_DIM .. "v|r")
-
-    -- Popup
-    local popup = CreateFrame("Frame", nil, trigger, "BackdropTemplate")
-    popup:SetPoint("TOPLEFT", trigger, "BOTTOMLEFT", 0, -2)
-    popup:SetFrameStrata("FULLSCREEN_DIALOG")
-    popup:SetBackdrop({
-        bgFile = "Interface\\Buttons\\White8x8",
-        edgeFile = "Interface\\Buttons\\White8x8",
-        edgeSize = 1,
-    })
-    popup:SetBackdropColor(0.08, 0.08, 0.12, 0.98)
-    popup:SetBackdropBorderColor(0.3, 0.3, 0.4, 1)
-    popup:Hide()
-
-    -- Click-outside overlay
-    local overlay = CreateFrame("Button", nil, UIParent)
-    overlay:SetAllPoints(UIParent)
-    overlay:SetFrameStrata("FULLSCREEN_DIALOG")
-    overlay:Hide()
-    overlay:SetScript("OnClick", function() popup:Hide(); overlay:Hide() end)
-
-    -- State
-    container.selectedValue = nil
-    container.onChanged = nil
-    container.items = {}
-    container.rows = {}
-
-    function container:SetItems(items)
-        self.items = items
-        for i, item in ipairs(items) do
-            local row = self.rows[i]
-            if not row then
-                row = CreateFrame("Button", nil, popup)
-                row:SetHeight(20)
-                local bg = row:CreateTexture(nil, "BACKGROUND")
-                bg:SetAllPoints()
-                bg:SetColorTexture(0, 0, 0, 0)
-                row.bg = bg
-                local txt = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-                txt:SetPoint("LEFT", 6, 0)
-                txt:SetJustifyH("LEFT")
-                row.text = txt
-                row:SetScript("OnEnter", function(r) r.bg:SetColorTexture(0.2, 0.2, 0.3, 0.6) end)
-                row:SetScript("OnLeave", function(r) r.bg:SetColorTexture(0, 0, 0, 0) end)
-                self.rows[i] = row
-            end
-            row:Show()
-            row:SetPoint("TOPLEFT", popup, "TOPLEFT", 2, -2 - (i - 1) * 20)
-            row:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -2, -2 - (i - 1) * 20)
-            row.text:SetText(item.color and ("|cFF" .. item.color .. item.text .. "|r") or item.text)
-            row.value = item.value
-            row.displayText = item.text
-            row.displayColor = item.color
-            row:SetScript("OnClick", function(r)
-                container:SetSelected(r.value)
-                popup:Hide()
-                overlay:Hide()
-                if container.onChanged then container.onChanged(r.value, r.displayText) end
-            end)
-        end
-        for i = #items + 1, #self.rows do self.rows[i]:Hide() end
-        popup:SetWidth(trigger:GetWidth())
-        popup:SetHeight(4 + #items * 20)
-    end
-
-    function container:SetSelected(value)
-        self.selectedValue = value
-        for _, item in ipairs(self.items) do
-            if item.value == value then
-                selectedText:SetText(item.color and ("|cFF" .. item.color .. item.text .. "|r") or item.text)
-                return
-            end
-        end
-        selectedText:SetText(COLOR_DIM .. "None|r")
-    end
-
-    function container:GetSelected()
-        return self.selectedValue
-    end
-
-    trigger:SetScript("OnClick", function()
-        if popup:IsShown() then
-            popup:Hide()
-            overlay:Hide()
-        else
-            popup:SetFrameLevel(trigger:GetFrameLevel() + 10)
-            overlay:SetFrameLevel(popup:GetFrameLevel() - 1)
-            popup:Show()
-            overlay:Show()
-        end
-    end)
-
-    return container
-end
-
-local function BuildClassItems()
-    local items = {}
-    for _, token in ipairs(ns.CLASS_TOKENS) do
-        items[#items + 1] = { value = token, text = CLASS_DISPLAY[token], color = CLASS_COLORS[token] }
-    end
-    return items
-end
-
-local function BuildSpecItems(classToken)
-    local items = { { value = nil, text = "(Any Spec)" } }
-    local classID = ns.CLASS_TOKENS_INDEX[classToken]
-    if not classID then return items end
-    local numSpecs = GetNumSpecializationsForClassID(classID)
-    for i = 1, numSpecs do
-        local _, specName = GetSpecializationInfoForClassID(classID, i)
-        if specName then
-            items[#items + 1] = { value = specName, text = specName, color = CLASS_COLORS[classToken] }
-        end
-    end
-    return items
-end
-
---- Group a list of items by class.
---- Supports both specTag-based items and CLASS_TOKEN-based items.
---- Each item may have .class (uppercase CLASS_TOKEN) or .specTag.
---- Returns ordered list of { class=key, displayName=str, color=hex, items={...} }
-local function GroupByClass(items)
-    local groups = {}
-    local order = {}
-    for _, item in ipairs(items) do
-        local cls
-        -- Prefer .class (uppercase CLASS_TOKEN) for new data
-        if item.class and CLASS_COLORS[item.class] then
-            cls = item.class
-        elseif item.specTag then
-            cls = ns.ClassTokenFromSpecTag(item.specTag) or "UNKNOWN"
-        else
-            cls = "UNKNOWN"
-        end
-        if not groups[cls] then
-            groups[cls] = {}
-            order[#order + 1] = cls
-        end
-        groups[cls][#groups[cls] + 1] = item
-    end
-    table.sort(order, function(a, b)
-        return (TOKEN_ORDER[a] or 998) < (TOKEN_ORDER[b] or 998)
-    end)
-    local result = {}
-    for _, cls in ipairs(order) do
-        result[#result + 1] = {
-            class = cls,
-            displayName = CLASS_DISPLAY[cls] or cls,
-            color = CLASS_COLORS[cls] or "888888",
-            items = groups[cls],
-        }
-    end
-    return result
-end
-
-local function FormatDate(ts)
-    if not ts or ts == 0 then return "?" end
-    return date("%m/%d", ts)
-end
-
----------------------------------------------------------------------------
--- Frame Pool System
----------------------------------------------------------------------------
-
-local pools = {}
-
-local function GetOrCreateFrame(poolName, createFunc, parent)
-    if not pools[poolName] then pools[poolName] = {} end
-    local pool = pools[poolName]
-    for _, f in ipairs(pool) do
-        if not f._inUse then
-            f._inUse = true
-            f:SetParent(parent)
-            f:Show()
-            return f
-        end
-    end
-    local f = createFunc(parent)
-    f._inUse = true
-    pool[#pool + 1] = f
-    return f
-end
-
-local function ReleasePool(poolName)
-    if not pools[poolName] then return end
-    for _, f in ipairs(pools[poolName]) do
-        f._inUse = false
-        f:Hide()
-        f:ClearAllPoints()
-    end
-end
-
----------------------------------------------------------------------------
--- Reusable Row Constructors
----------------------------------------------------------------------------
-
---- Class group header bar (colored class name + divider line)
-local function CreateClassGroupHeader(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(20)
-    local text = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    text:SetPoint("LEFT", 4, 0)
+local function newText(parent, font, color)
+    local text = parent:CreateFontString(nil, "OVERLAY", font)
     text:SetJustifyH("LEFT")
-    row.text = text
-
-    local line = row:CreateTexture(nil, "ARTWORK")
-    line:SetHeight(1)
-    line:SetPoint("LEFT", text, "RIGHT", 6, 0)
-    line:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    line:SetColorTexture(0.3, 0.3, 0.4, 0.5)
-    row.line = line
-
-    return row
+    text:SetTextColor(unpack(color))
+    return text
 end
 
-local function SetClassHeaderColor(hdr, hexColor)
-    hdr.line:SetColorTexture(
-        tonumber(hexColor:sub(1, 2), 16) / 255 * 0.5,
-        tonumber(hexColor:sub(3, 4), 16) / 255 * 0.5,
-        tonumber(hexColor:sub(5, 6), 16) / 255 * 0.5,
-        0.6
-    )
-end
-
---- Global profile list row (left panel)
-local function CreateProfileListRow(parent)
-    local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(ROW_HEIGHT)
-
-    local bg = row:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.15, 0.15, 0.25, 0.3)
-    row.bg = bg
-
-    local marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    marker:SetPoint("LEFT", 4, 0)
-    marker:SetWidth(14)
-    row.marker = marker
-
-    local delBtn = CreateTextBtn(row, "X", 1, 0.27, 0.27, 18, 18)
-    delBtn:SetPoint("RIGHT", -2, 0)
-    delBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Delete Profile")
-        GameTooltip:AddLine("Remove this profile for all characters.", 1, 1, 1, true)
+local function showWhole(owner, text)
+    owner:EnableMouse(true)
+    owner:SetScript("OnEnter", function(self)
+        if not text:IsTruncated() then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:SetText(text:GetText(), 1, 1, 1, 1, true)
         GameTooltip:Show()
     end)
-    delBtn:SetScript("OnLeave", GameTooltip_Hide)
-    row.delBtn = delBtn
-
-    local renBtn = CreateTextBtn(row, "Rename", 1, 0.8, 0, 44, 18)
-    renBtn:SetPoint("RIGHT", delBtn, "LEFT", -2, 0)
-    renBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Rename Profile")
-        GameTooltip:AddLine("Change this profile's name.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    renBtn:SetScript("OnLeave", GameTooltip_Hide)
-    row.renBtn = renBtn
-
-    local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    nameText:SetPoint("LEFT", 18, 0)
-    nameText:SetPoint("RIGHT", renBtn, "LEFT", -4, 0)
-    nameText:SetJustifyH("LEFT")
-    nameText:SetWordWrap(false)
-    row.nameText = nameText
-
-    local infoText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    infoText:SetPoint("RIGHT", renBtn, "LEFT", -4, 0)
-    infoText:SetJustifyH("RIGHT")
-    row.infoText = infoText
-
-    row:EnableMouse(true)
-    row:SetScript("OnEnter", function(self)
-        self.bg:SetColorTexture(0.2, 0.2, 0.35, 0.4)
-    end)
-    row:SetScript("OnLeave", function(self)
-        if self.isActive then
-            self.bg:SetColorTexture(0.15, 0.25, 0.35, 0.4)
-        elseif self.isSelected then
-            self.bg:SetColorTexture(0.25, 0.2, 0.35, 0.5)
-        else
-            self.bg:SetColorTexture(0.15, 0.15, 0.25, 0.3)
-        end
-    end)
-
-    return row
+    owner:SetScript("OnLeave", GameTooltip_Hide)
 end
 
---- Profile content layout row (center panel)
-local function CreateProfileLayoutRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_HEIGHT)
-
-    local bg = row:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.12, 0.12, 0.18, 0.3)
-    row.bg = bg
-
-    local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    nameText:SetPoint("LEFT", 8, 0)
-    nameText:SetPoint("RIGHT", -165, 0)
-    nameText:SetJustifyH("LEFT")
-    nameText:SetWordWrap(false)
-    row.nameText = nameText
-
-    local renameBtn = CreateTextBtn(row, "Rename", 1, 0.8, 0, 44, 18)
-    renameBtn:SetPoint("RIGHT", -121, 0)
-    row.renameBtn = renameBtn
-
-    local expBtn = CreateTextBtn(row, "Export", 0.27, 0.53, 1, 40, 18)
-    expBtn:SetPoint("RIGHT", -73, 0)
-    row.expBtn = expBtn
-
-    local libBtn = CreateTextBtn(row, "+Library", 0, 0.8, 0, 50, 18)
-    libBtn:SetPoint("RIGHT", -18, 0)
-    row.libBtn = libBtn
-
-    local delBtn = CreateTextBtn(row, "X", 1, 0.27, 0.27, 18, 18)
-    delBtn:SetPoint("RIGHT", -4, 0)
-    row.delBtn = delBtn
-
-    row:EnableMouse(true)
-    row:SetScript("OnEnter", function(self) self.bg:SetColorTexture(0.18, 0.18, 0.26, 0.4) end)
-    row:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0.12, 0.12, 0.18, 0.3) end)
-
-    return row
+local function say(ok, message)
+    if not message then return end
+    frame.message:SetText(message)
+    frame.message:SetTextColor(unpack(ok and T.text or T.tick))
 end
 
---- Blizzard layout row (center panel, bottom section)
-local function CreateBlizzRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_HEIGHT)
-
-    local bg = row:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.15, 0.25, 0.15, 0.3)
-    row.bg = bg
-
-    local marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    marker:SetPoint("LEFT", 8, 0)
-    marker:SetWidth(14)
-    row.marker = marker
-
-    local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    nameText:SetPoint("LEFT", 22, 0)
-    nameText:SetPoint("RIGHT", -4, 0)
-    nameText:SetJustifyH("LEFT")
-    nameText:SetWordWrap(false)
-    row.nameText = nameText
-
-    row:EnableMouse(false)
-
-    return row
-end
-
---- Template library row (right panel)
-local function CreateTemplateRow(parent)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(ROW_HEIGHT)
-
-    local bg = row:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.2, 0.15, 0.1, 0.3)
-    row.bg = bg
-
-    local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    nameText:SetPoint("LEFT", 8, 0)
-    nameText:SetPoint("RIGHT", -150, 0)
-    nameText:SetJustifyH("LEFT")
-    nameText:SetWordWrap(false)
-    row.nameText = nameText
-
-    local profBtn = CreateTextBtn(row, "+Profile", 0, 0.8, 0, 50, 18)
-    profBtn:SetPoint("RIGHT", -100, 0)
-    row.profBtn = profBtn
-
-    local expBtn = CreateTextBtn(row, "Export", 0.27, 0.53, 1, 40, 18)
-    expBtn:SetPoint("RIGHT", -58, 0)
-    row.expBtn = expBtn
-
-    local editBtn = CreateTextBtn(row, "Edit", 1, 0.8, 0, 28, 18)
-    editBtn:SetPoint("RIGHT", -22, 0)
-    row.editBtn = editBtn
-
-    local delBtn = CreateTextBtn(row, "X", 1, 0.27, 0.27, 18, 18)
-    delBtn:SetPoint("RIGHT", -2, 0)
-    row.delBtn = delBtn
-
-    row:EnableMouse(true)
-    row:SetScript("OnEnter", function(self) self.bg:SetColorTexture(0.3, 0.2, 0.1, 0.4) end)
-    row:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0.2, 0.15, 0.1, 0.3) end)
-
-    return row
+local function run(action, ...)
+    say(action(...))
+    ns.RefreshUI()
 end
 
 ---------------------------------------------------------------------------
--- State
+-- Boxes and rows, drawn from the top on every refresh
 ---------------------------------------------------------------------------
 
-local mainFrame
-local selectedProfileUUID = nil  -- currently selected global profile UUID
+local boxes, rows = {}, {}
+local boxCount, rowCount, cursor = 0, 0, 0
+local box
 
-local function RefreshAll() end  -- forward declare
+local function setButtons(owner, buttons, top)
+    owner.buttons = owner.buttons or {}
+    local right = -PAD
+    for i = #buttons, 1, -1 do
+        local spec = buttons[i]
+        local button = owner.buttons[i] or UI.Button(owner, "", 60)
+        owner.buttons[i] = button
+        button:SetText(spec.text)
+        button:SetWidth(spec.width or BUTTON_W[spec.text] or 60)
+        UI.SetPrimary(button, spec.primary)
+        button:SetScript("OnClick", spec.click)
+        button:ClearAllPoints()
+        button:SetPoint("TOPRIGHT", right, top)
+        button:Show()
+        right = right - button:GetWidth() - 6
+    end
+    for i = #buttons + 1, #owner.buttons do owner.buttons[i]:Hide() end
+    return -right
+end
+
+local function openBox(title, buttons, note)
+    boxCount = boxCount + 1
+    box = boxes[boxCount]
+    if not box then
+        box = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        box.title = newText(box, "GameFontNormal", T.title)
+        box.title:SetPoint("TOPLEFT", PAD, -13)
+        box.title:SetWordWrap(false)
+        box.note = newText(box, "GameFontHighlightSmall", T.muted)
+        box.note:SetPoint("TOPRIGHT", -PAD, -14)
+        showWhole(box, box.title)
+        boxes[boxCount] = box
+    end
+    box:ClearAllPoints()
+    box:SetPoint("TOPLEFT", 0, -cursor)
+    box:SetWidth(CONTENT_W)
+    box.title:SetText(title)
+    box.note:SetText(note or "")
+    local used = setButtons(box, buttons or {}, -8)
+    if note then used = PAD + box.note:GetStringWidth() + GAP end
+    box.title:SetWidth(CONTENT_W - PAD - used - 4)
+    local rule = UI.PaintGroup(box, box.title)
+    rule:ClearAllPoints()
+    rule:SetPoint("TOPLEFT", PAD, -35)
+    rule:SetPoint("TOPRIGHT", -PAD, -35)
+    box.height = 40
+    box:Show()
+end
+
+local function closeBox()
+    box:SetHeight(box.height + 6)
+    cursor = cursor + box.height + 6 + GAP
+end
+
+local function addRow(height)
+    rowCount = rowCount + 1
+    local row = rows[rowCount]
+    if not row then
+        row = CreateFrame("Frame", nil, content)
+        row.name = newText(row, "GameFontHighlight", T.text)
+        row.name:SetWordWrap(false)
+        row.sub = newText(row, "GameFontHighlightSmall", T.muted)
+        row.rule = row:CreateTexture(nil, "ARTWORK")
+        row.rule:SetColorTexture(unpack(T.divider))
+        row.rule:SetPoint("TOPLEFT", PAD, 0)
+        row.rule:SetPoint("TOPRIGHT", -PAD, 0)
+        row.rule:SetHeight(1)
+        showWhole(row, row.name)
+        rows[rowCount] = row
+    end
+    row:SetParent(box)
+    row:SetFrameLevel(box:GetFrameLevel() + 1)
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 0, -box.height)
+    row:SetSize(CONTENT_W, height)
+    row.rule:SetShown(box.height > 40)
+    box.height = box.height + height
+    row:Show()
+    return row
+end
+
+local function layoutRow(name, sub, buttons, highlight)
+    local row = addRow(38)
+    row.name:ClearAllPoints()
+    row.name:SetPoint("TOPLEFT", PAD, sub == "" and -13 or -5)
+    row.name:SetText(name)
+    row.sub:ClearAllPoints()
+    row.sub:SetPoint("TOPLEFT", PAD, -21)
+    row.sub:SetText(sub)
+    row.sub:SetTextColor(unpack(highlight and T.selLabel or T.muted))
+    local used = setButtons(row, buttons, -8)
+    row.name:SetWidth(CONTENT_W - PAD - used - 4)
+    row.sub:SetWidth(CONTENT_W - PAD - used - 4)
+end
+
+local function noteRow(text)
+    local row = addRow(10)
+    row.name:SetText("")
+    row.rule:Hide()
+    row.sub:ClearAllPoints()
+    row.sub:SetPoint("TOPLEFT", PAD, -4)
+    row.sub:SetWidth(INNER_W)
+    row.sub:SetText(text)
+    row.sub:SetTextColor(unpack(T.muted))
+    setButtons(row, {}, 0)
+    local height = math.ceil(row.sub:GetStringHeight()) + 10
+    row:SetHeight(height)
+    box.height = box.height + height - 10
+    return row
+end
+
+local function place(widget, x, y, height)
+    widget:SetParent(box)
+    widget:SetFrameLevel(box:GetFrameLevel() + 2)
+    widget:ClearAllPoints()
+    widget:SetPoint("TOPLEFT", x, -(box.height + y))
+    widget:Show()
+    if height then box.height = box.height + height end
+end
 
 ---------------------------------------------------------------------------
--- Main Frame Construction
+-- Question on top of the window
 ---------------------------------------------------------------------------
 
-local function CreateMainFrame()
-    if mainFrame then return mainFrame end
+local function closeDialog()
+    UI.CloseDropdown(dialog)
+    dialog:Hide()
+end
 
-    mainFrame = CreateBackdropFrame("CooldownManagerProfilesFrame", UIParent, DEFAULT_WIDTH, DEFAULT_HEIGHT)
-    mainFrame:SetPoint("CENTER")
-    mainFrame:SetMovable(true)
-    mainFrame:EnableMouse(true)
-    mainFrame:SetClampedToScreen(true)
-    mainFrame:RegisterForDrag("LeftButton")
-    mainFrame:SetScript("OnDragStart", mainFrame.StartMoving)
-    mainFrame:SetScript("OnDragStop", mainFrame.StopMovingOrSizing)
-    mainFrame:SetFrameStrata("DIALOG")
-    mainFrame:Hide()
+local function acceptDialog()
+    local ask = dialog.ask
+    local name = dialog.name:GetText():match("^%s*(.-)%s*$")
+    local setName = dialog.setName:GetText():match("^%s*(.-)%s*$")
+    if ask.name and name == "" then return dialog.name:SetFocus() end
+    local uuid = dialog.uuid
+    if ask.pickSet and uuid == NEW_SET then
+        if setName == "" then return dialog.setName:SetFocus() end
+        local reason
+        uuid, reason = ns.CreateGlobalProfile(setName)
+        if not uuid then return say(false, reason) end
+    end
+    closeDialog()
+    run(ask.accept, name, uuid)
+end
 
-    table.insert(UISpecialFrames, "CooldownManagerProfilesFrame")
+local function layoutDialog()
+    local ask, y = dialog.ask, 44
+    local function put(label, widget, shown)
+        label:SetShown(shown)
+        widget:SetShown(shown)
+        if not shown then return end
+        label:SetPoint("TOPLEFT", PAD, -(y + 5))
+        widget:SetPoint("TOPLEFT", 110, -y)
+        y = y + 30
+    end
+    put(dialog.nameLabel, dialog.name, ask.name ~= nil)
+    put(dialog.setLabel, dialog.set, ask.pickSet ~= nil and dialog.hasSets)
+    put(dialog.setNameLabel, dialog.setName, ask.pickSet ~= nil and dialog.uuid == NEW_SET)
 
-    -- Title
-    local title = mainFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOP", 0, -14)
-    title:SetText(COLOR_TITLE .. "Cooldown Manager Profiles|r")
+    local text = type(ask.text) == "function" and ask.text(dialog.name:GetText(), dialog.uuid) or ask.text
+    dialog.text:SetText(text or "")
+    dialog.text:SetPoint("TOPLEFT", PAD, -(y + 2))
+    if text then y = y + math.ceil(dialog.text:GetStringHeight()) + 12 end
+    dialog.box:SetHeight(y + 22 + PAD)
+end
 
-    -- Close
-    local closeBtn = CreateFrame("Button", nil, mainFrame, "UIPanelCloseButton")
-    closeBtn:SetPoint("TOPRIGHT", -4, -4)
+local function setOptions(withNew)
+    local options = {}
+    for _, set in ipairs(ns.GetGlobalProfileList()) do options[#options + 1] = { text = set.name, value = set.uuid } end
+    if withNew then options[#options + 1] = { text = "New set...", value = NEW_SET } end
+    return options
+end
 
-    -- Author's mark, bottom left where the resize grip is not. Small font, out of
-    -- the way of everything the window is actually for.
-    local madeIn = mainFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    madeIn:SetPoint("BOTTOMLEFT", 12, 8)
-    madeIn:SetText("|cFF0057B7Made|r |cFFFFD700in Ukraine|r")
+local function defaultSet()
+    local char = ns.charKey and ns.db.characters[ns.charKey]
+    local uuid = char and char.activeGlobalProfile
+    if uuid and ns.GetGlobalProfile(uuid) then return uuid end
+    local first = ns.GetGlobalProfileList()[1]
+    return first and first.uuid or NEW_SET
+end
 
+local function open(ask)
+    dialog.ask = ask
+    dialog.title:SetText(ask.title)
+    UI.PaintGroup(dialog.box, dialog.title)
+    dialog.box:SetBackdropBorderColor(unpack(T.control))
+    dialog.yes:SetText(ask.yes)
+    dialog.name:SetText(ask.name or "")
+    if ask.pickSet then
+        dialog.uuid = defaultSet()
+        dialog.hasSets = dialog.uuid ~= NEW_SET
+        dialog.set:SetOptions(setOptions(true))
+        dialog.set:Select(dialog.uuid)
+        dialog.setName:SetText(dialog.hasSets and "" or "My layouts")
+    end
+    layoutDialog()
+    dialog:Show()
+    if ask.name then
+        dialog.name:SetFocus()
+        dialog.name:HighlightText()
+    end
+end
 
-    -- Resizable
-    mainFrame:SetResizable(true)
-    mainFrame:SetResizeBounds(MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT)
+local function buildDialog()
+    dialog = CreateFrame("Frame", nil, frame)
+    dialog:SetAllPoints()
+    dialog:SetFrameLevel(frame:GetFrameLevel() + 50)
+    dialog:EnableMouse(true)
+    dialog:EnableMouseWheel(true)
+    dialog:SetScript("OnMouseWheel", function() end)
+    local shade = dialog:CreateTexture(nil, "BACKGROUND")
+    shade:SetPoint("TOPLEFT", 1, -1)
+    shade:SetPoint("BOTTOMRIGHT", -1, 1)
+    shade:SetColorTexture(0, 0, 0, 0.6)
 
-    local resizeGrip = CreateFrame("Button", nil, mainFrame)
-    resizeGrip:SetSize(16, 16)
-    resizeGrip:SetPoint("BOTTOMRIGHT", -6, 6)
-    resizeGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-    resizeGrip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-    resizeGrip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-    resizeGrip:SetScript("OnMouseDown", function()
-        mainFrame:StartSizing("BOTTOMRIGHT")
+    dialog.box = CreateFrame("Frame", nil, dialog, "BackdropTemplate")
+    dialog.box:SetWidth(400)
+    dialog.box:SetPoint("TOP", 0, -150)
+    dialog.title = newText(dialog.box, "GameFontNormal", T.title)
+    dialog.title:SetPoint("TOPLEFT", PAD, -12)
+    dialog.title:SetWidth(400 - 2 * PAD)
+    dialog.title:SetWordWrap(false)
+    dialog.text = newText(dialog.box, "GameFontHighlightSmall", T.muted)
+    dialog.text:SetWidth(400 - 2 * PAD)
+
+    local function label(text)
+        local fs = newText(dialog.box, "GameFontHighlightSmall", T.text)
+        fs:SetText(text)
+        return fs
+    end
+    local function input()
+        local box = UI.Input(dialog.box, 400 - 110 - PAD)
+        box:SetMaxBytes(51)
+        box:SetScript("OnEnterPressed", acceptDialog)
+        box:SetScript("OnEscapePressed", closeDialog)
+        box:SetScript("OnTextChanged", function(_, typed) if typed then layoutDialog() end end)
+        return box
+    end
+    dialog.nameLabel, dialog.name = label("Name"), input()
+    dialog.setLabel = label("Set")
+    dialog.set = UI.Dropdown(dialog.box, {}, 400 - 110 - PAD, 22, function(value)
+        dialog.uuid = value
+        layoutDialog()
+        if value == NEW_SET then dialog.setName:SetFocus() end
     end)
-    resizeGrip:SetScript("OnMouseUp", function()
-        mainFrame:StopMovingOrSizing()
-        if ns.db and ns.db.settings then
-            ns.db.settings.uiWidth = math.floor(mainFrame:GetWidth() + 0.5)
-            ns.db.settings.uiHeight = math.floor(mainFrame:GetHeight() + 0.5)
-        end
-    end)
+    dialog.setNameLabel, dialog.setName = label("Name of the set"), input()
 
-    -- Restore saved size
-    local savedW = ns.db and ns.db.settings and ns.db.settings.uiWidth or DEFAULT_WIDTH
-    local savedH = ns.db and ns.db.settings and ns.db.settings.uiHeight or DEFAULT_HEIGHT
-    if savedW < MIN_WIDTH then savedW = DEFAULT_WIDTH end
-    if savedH < MIN_HEIGHT then savedH = DEFAULT_HEIGHT end
-    mainFrame:SetSize(savedW, savedH)
+    local no = UI.Button(dialog.box, "Cancel", 80)
+    no:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+    no:SetScript("OnClick", closeDialog)
+    dialog.yes = UI.Button(dialog.box, "", 130, true)
+    dialog.yes:SetPoint("RIGHT", no, "LEFT", -GAP, 0)
+    dialog.yes:SetScript("OnClick", acceptDialog)
+    dialog:Hide()
+end
 
-    ---------------------------------------------------------------------------
-    -- Three-column containers
-    ---------------------------------------------------------------------------
+---------------------------------------------------------------------------
+-- Layouts page
+---------------------------------------------------------------------------
 
-    local topY = -38
-    local botY = 60
+local LOAD = ns.HOT_LOAD and "Load" or "Load and reload"
 
-    -- Left column container (profiles)
-    mainFrame.leftCol = CreateFrame("Frame", nil, mainFrame)
-    mainFrame.leftCol:SetPoint("TOPLEFT", PADDING, topY)
-    mainFrame.leftCol:SetPoint("BOTTOMLEFT", PADDING, botY)
+local function className(token)
+    return LOCALIZED_CLASS_NAMES_MALE[token] or token
+end
 
-    -- Center column container (profile contents)
-    mainFrame.centerCol = CreateFrame("Frame", nil, mainFrame)
-    mainFrame.centerCol:SetPoint("TOPLEFT", 0, topY)  -- anchored by sizing
-    mainFrame.centerCol:SetPoint("BOTTOMLEFT", 0, botY)
+local function classOptions()
+    local own, options = ns.GetClassToken(), {}
+    for _, token in ipairs(ns.CLASS_TOKENS) do
+        if token ~= own then options[#options + 1] = { text = className(token), value = token } end
+    end
+    table.sort(options, function(a, b) return a.text < b.text end)
+    table.insert(options, 1, { text = className(own), value = own })
+    return options
+end
 
-    -- Right column container (template library)
-    mainFrame.rightCol = CreateFrame("Frame", nil, mainFrame)
-    mainFrame.rightCol:SetPoint("TOPRIGHT", -PADDING, topY)
-    mainFrame.rightCol:SetPoint("BOTTOMRIGHT", -PADDING, botY)
+local function share(title, entries)
+    local text, reason = ns.ShareString(entries)
+    if not text then return say(false, reason) end
+    shared = { title = title, text = text, count = #entries }
+    ns.ShowPage("share")
+end
 
-    -- Vertical divider lines
-    mainFrame.divider1 = mainFrame:CreateTexture(nil, "ARTWORK")
-    mainFrame.divider1:SetColorTexture(0.3, 0.3, 0.4, 0.6)
-    mainFrame.divider1:SetWidth(1)
-
-    mainFrame.divider2 = mainFrame:CreateTexture(nil, "ARTWORK")
-    mainFrame.divider2:SetColorTexture(0.3, 0.3, 0.4, 0.6)
-    mainFrame.divider2:SetWidth(1)
-
-    ---------------------------------------------------------------------------
-    -- LEFT COLUMN: Global Profiles
-    ---------------------------------------------------------------------------
-
-    local left = mainFrame.leftCol
-    local yL = 0
-
-    left.header = CreateSectionHeader(left, "Profiles")
-    left.header:SetPoint("TOPLEFT", 4, yL)
-
-    left.countText = left:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    left.countText:SetPoint("TOPRIGHT", -4, yL)
-    left.countText:SetJustifyH("RIGHT")
-
-    yL = yL - 18
-
-    -- New profile button (positioned inside scroll content by RefreshProfileSection)
-    local newBtn = CreateBtn(left, "New", 42, 20)
-    newBtn:Hide()
-    newBtn:SetScript("OnClick", function()
-        StaticPopup_Show("CMP_NEW_GLOBAL_PROFILE")
-    end)
-    newBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("New Profile")
-        GameTooltip:AddLine("Create a new global profile.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    newBtn:SetScript("OnLeave", GameTooltip_Hide)
-    mainFrame.newBtn = newBtn
-
-    -- Profile scroll area
-    local profScroll = CreateFrame("ScrollFrame", "CMGlobalProfScroll", left, "UIPanelScrollFrameTemplate")
-    profScroll:SetPoint("TOPLEFT", 4, yL)
-    profScroll:SetPoint("TOPRIGHT", -22, yL)
-    profScroll:SetHeight(200) -- will be adjusted by sizing
-    mainFrame.profScroll = profScroll
-
-    local profContent = CreateFrame("Frame", nil, profScroll)
-    profContent:SetSize(200, 1)
-    profScroll:SetScrollChild(profContent)
-    mainFrame.profContent = profContent
-
-    ---------------------------------------------------------------------------
-    -- CENTER COLUMN: Profile Contents + Blizzard Layouts
-    ---------------------------------------------------------------------------
-
-    local center = mainFrame.centerCol
-    local yC = 0
-
-    center.header = CreateSectionHeader(center, "Profile Contents")
-    center.header:SetPoint("TOPLEFT", 4, yC)
-
-    center.profileNameText = center:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    center.profileNameText:SetPoint("TOPRIGHT", -4, yC)
-    center.profileNameText:SetJustifyH("RIGHT")
-
-    local websiteBtn = CreateTextBtn(center, "Website", 0.3, 0.7, 1.0, 50, 16)
-    websiteBtn:SetPoint("RIGHT", center.profileNameText, "LEFT", -4, 0)
-    websiteBtn:Hide()
-    websiteBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID or not ns.IsPresetProfile(selectedProfileUUID) then return end
-        local preset = ns.GetPresetProfile(selectedProfileUUID)
-        if preset and preset.url then
-            StaticPopup_Show("CMP_AUTHOR_URL", nil, nil, preset.url)
-        end
-    end)
-    websiteBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:AddLine("Open author's website URL")
-        GameTooltip:AddLine("Shows a copyable link", 0.7, 0.7, 0.7)
-        GameTooltip:Show()
-    end)
-    websiteBtn:SetScript("OnLeave", GameTooltip_Hide)
-    mainFrame.websiteBtn = websiteBtn
-
-    yC = yC - 18
-
-    center.hint = center:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    center.hint:SetPoint("TOPLEFT", 8, yC)
-    center.hint:SetText(COLOR_DIM .. "Select a profile on the left|r")
-
-    -- Profile contents scroll (upper part of center column)
-    local contScroll = CreateFrame("ScrollFrame", "CMProfileContScroll", center, "UIPanelScrollFrameTemplate")
-    contScroll:SetPoint("TOPLEFT", 4, yC)
-    contScroll:SetPoint("TOPRIGHT", -22, yC)
-    contScroll:SetHeight(300) -- adjusted by sizing
-    mainFrame.contScroll = contScroll
-
-    local contContent = CreateFrame("Frame", nil, contScroll)
-    contContent:SetSize(300, 1)
-    contScroll:SetScrollChild(contContent)
-    mainFrame.contContent = contContent
-
-    -- Action buttons below profile contents scroll
-    mainFrame.centerBtnFrame = CreateFrame("Frame", nil, center)
-    mainFrame.centerBtnFrame:SetHeight(24)
-    mainFrame.centerBtnFrame:SetPoint("TOPLEFT", 4, -322) -- adjusted by sizing
-    mainFrame.centerBtnFrame:SetPoint("TOPRIGHT", -4, -322)
-
-    local syncBtn = CreateBtn(mainFrame.centerBtnFrame, "Sync from Blizz", 105, 20)
-    syncBtn:SetPoint("LEFT", 0, 0)
-    syncBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID then ns.Print("Select a profile first."); return end
-        local ok, msg = ns.SyncBlizzardToGlobalProfile(selectedProfileUUID)
-        if ok then
-            ns.Print(COLOR_GREEN .. (msg or "Synced.") .. "|r")
-        else
-            ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-        end
-    end)
-    syncBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Sync from Blizzard")
-        GameTooltip:AddLine("Capture current Blizzard CDM layouts\nfor your class into this profile.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    syncBtn:SetScript("OnLeave", GameTooltip_Hide)
-    mainFrame.syncBtn = syncBtn
-
-    local loadBtn = CreateBtn(mainFrame.centerBtnFrame, "Load to Blizz", 95, 20)
-    loadBtn:SetPoint("LEFT", syncBtn, "RIGHT", 4, 0)
-    loadBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID then ns.Print("Select a profile first."); return end
-        local ok, msg = ns.LoadGlobalProfile(selectedProfileUUID)
-        if ok then
-            ns.Print(COLOR_GREEN .. (msg or "Loaded.") .. "|r")
-        else
-            ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-        end
-    end)
-    loadBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Load to Blizzard")
-        GameTooltip:AddLine("Load this profile's layouts for your\ncurrent class into Blizzard CDM.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    loadBtn:SetScript("OnLeave", GameTooltip_Hide)
-    mainFrame.loadBtn = loadBtn
-
-    local copyProfileBtn = CreateBtn(mainFrame.centerBtnFrame, "Copy Profile", 90, 20)
-    copyProfileBtn:Hide()
-    copyProfileBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID or not ns.IsPresetProfile(selectedProfileUUID) then return end
-        local uuid, count = ns.CopyPresetToUserProfile(selectedProfileUUID)
-        if uuid then
-            selectedProfileUUID = uuid
-            ns.Print(COLOR_GREEN .. "Copied preset with " .. count .. " layout(s).|r")
-            RefreshAll()
-        else
-            ns.Print("|cFFFF0000Error:|r " .. (count or "Copy failed."))
-        end
-    end)
-    copyProfileBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Copy Profile")
-        GameTooltip:AddLine("Create an editable copy of this\npreset profile.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    copyProfileBtn:SetScript("OnLeave", GameTooltip_Hide)
-    mainFrame.copyProfileBtn = copyProfileBtn
-
-    -- Blizzard Layouts section (lower part of center column)
-    local blizzY = -350  -- adjusted by sizing
-
-    center.blizzHeader = CreateSectionHeader(center, "Blizzard Layouts (0/5)")
-    center.blizzHeader:SetPoint("TOPLEFT", 4, blizzY)
-
-    local blizzManageBtn = CreateBtn(center, "Manage", 52, 16)
-    blizzManageBtn:SetPoint("TOPRIGHT", center, "TOPRIGHT", -4, blizzY + 2)
-    blizzManageBtn:SetScript("OnClick", function()
-        ns.EnsureCDMLoaded()
-        if CooldownViewerSettings and not InCombatLockdown() then
-            CooldownViewerSettings:Show()
-        end
-    end)
-    blizzManageBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Open Cooldown Manager settings")
-        GameTooltip:Show()
-    end)
-    blizzManageBtn:SetScript("OnLeave", GameTooltip_Hide)
-    center.blizzManageBtn = blizzManageBtn
-
-    center.blizzSlotInfo = center:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    center.blizzSlotInfo:SetPoint("RIGHT", blizzManageBtn, "LEFT", -4, 0)
-    center.blizzSlotInfo:SetJustifyH("RIGHT")
-
-    local blizzScroll = CreateFrame("ScrollFrame", "CMBlizzScroll", center, "UIPanelScrollFrameTemplate")
-    blizzScroll:SetPoint("TOPLEFT", 4, blizzY - 18)
-    blizzScroll:SetPoint("BOTTOMRIGHT", center, "BOTTOMRIGHT", -22, 0)
-    mainFrame.blizzScroll = blizzScroll
-
-    local blizzContent = CreateFrame("Frame", nil, blizzScroll)
-    blizzContent:SetSize(300, 1)
-    blizzScroll:SetScrollChild(blizzContent)
-    mainFrame.blizzContent = blizzContent
-
-    ---------------------------------------------------------------------------
-    -- RIGHT COLUMN: Template Library
-    ---------------------------------------------------------------------------
-
-    local right = mainFrame.rightCol
-    local yR = 0
-
-    right.header = CreateSectionHeader(right, "Template Library")
-    right.header:SetPoint("TOPLEFT", 4, yR)
-
-    right.countText = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    right.countText:SetPoint("TOPRIGHT", -4, yR)
-    right.countText:SetJustifyH("RIGHT")
-
-    yR = yR - 18
-
-    -- Import CDM button at top of template library
-    local importCDMBtn = CreateBtn(right, "Import CDM", 80, 20)
-    importCDMBtn:SetPoint("TOPLEFT", 4, yR)
-    importCDMBtn:SetScript("OnClick", function()
-        ns.ShowImportWindow()
-    end)
-    importCDMBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Import CDM String")
-        GameTooltip:AddLine("Import a CDM layout string or\nCM Profiles export as a template.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    importCDMBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-    yR = yR - 24
-
-    -- Template library scroll
-    local tmplScroll = CreateFrame("ScrollFrame", "CMTemplateScroll", right, "UIPanelScrollFrameTemplate")
-    tmplScroll:SetPoint("TOPLEFT", 4, yR)
-    tmplScroll:SetPoint("BOTTOMRIGHT", right, "BOTTOMRIGHT", -22, 0)
-    mainFrame.tmplScroll = tmplScroll
-
-    local tmplContent = CreateFrame("Frame", nil, tmplScroll)
-    tmplContent:SetSize(300, 1)
-    tmplScroll:SetScrollChild(tmplContent)
-    mainFrame.tmplContent = tmplContent
-
-    ---------------------------------------------------------------------------
-    -- Bottom Bar Buttons (full width)
-    ---------------------------------------------------------------------------
-
-    local importBtn = CreateBtn(mainFrame, "Import", 70, 26)
-    importBtn:SetPoint("BOTTOMLEFT", PADDING + 4, 28)
-    importBtn:SetScript("OnClick", function() ns.ShowImportWindow() end)
-
-    local exportProfBtn = CreateBtn(mainFrame, "Export Profile", 100, 26)
-    exportProfBtn:SetPoint("LEFT", importBtn, "RIGHT", 6, 0)
-    exportProfBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID then
-            ns.Print("Select a global profile first.")
-            return
-        end
-        local str, err
-        if ns.IsPresetProfile(selectedProfileUUID) then
-            str, err = ns.ExportPresetProfile(selectedProfileUUID)
-        else
-            str, err = ns.ExportGlobalProfile(selectedProfileUUID)
-        end
-        if str then
-            local profile = ns.IsPresetProfile(selectedProfileUUID)
-                and ns.GetPresetProfile(selectedProfileUUID)
-                or ns.GetGlobalProfile(selectedProfileUUID)
-            ns.ShowExportStringWindow(str, "Profile: " .. (profile and profile.name or "?"))
-        else
-            ns.Print("|cFFFF0000Error:|r " .. (err or "Nothing to export."))
-        end
-    end)
-
-    local exportClassBtn = CreateBtn(mainFrame, "Export Class", 90, 26)
-    exportClassBtn:SetPoint("LEFT", exportProfBtn, "RIGHT", 6, 0)
-    exportClassBtn:SetScript("OnClick", function()
-        if not selectedProfileUUID then
-            ns.Print("Select a global profile first.")
-            return
-        end
-        local classToken = ns.GetClassToken()
-        local str, err
-        if ns.IsPresetProfile(selectedProfileUUID) then
-            str, err = ns.ExportPresetClass(selectedProfileUUID, classToken)
-        else
-            str, err = ns.ExportProfileClass(selectedProfileUUID, classToken)
-        end
-        if str then
-            local profile = ns.IsPresetProfile(selectedProfileUUID)
-                and ns.GetPresetProfile(selectedProfileUUID)
-                or ns.GetGlobalProfile(selectedProfileUUID)
-            ns.ShowExportStringWindow(str, classToken .. " from " .. (profile and profile.name or "?"))
-        else
-            ns.Print("|cFFFF0000Error:|r " .. (err or "No layouts for " .. classToken .. "."))
-        end
-    end)
-
-    ---------------------------------------------------------------------------
-    -- Auto-Sync dropdown (custom, no UIDropDownMenu — avoids func side-effects)
-    ---------------------------------------------------------------------------
-
-    local AUTOSYNC_BTN_W, AUTOSYNC_BTN_H = 170, 22
-    local AUTOSYNC_ROW_H = 20
-
-    -- Toggle button
-    local autoSyncBtn = CreateFrame("Button", nil, mainFrame, "BackdropTemplate")
-    autoSyncBtn:SetSize(AUTOSYNC_BTN_W, AUTOSYNC_BTN_H)
-    autoSyncBtn:SetPoint("BOTTOMRIGHT", -20, 18)
-    autoSyncBtn:SetBackdrop({
-        bgFile = "Interface\\Buttons\\White8x8",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+local function askLoadSet(set)
+    local lost = ns.LayoutsLostBy(set.uuid)
+    if #lost == 0 then return run(ns.LoadGlobalProfile, set.uuid) end
+    open({
+        title = ("Load all of \"%s\"?"):format(set.name),
+        text = "These layouts are not in the set and leave this character: " .. table.concat(lost, ", ") .. ". Save them first if you still need them.",
+        yes = LOAD,
+        accept = function() return ns.LoadGlobalProfile(set.uuid, true) end,
     })
-    autoSyncBtn:SetBackdropColor(0.1, 0.1, 0.15, 0.9)
-    autoSyncBtn:SetBackdropBorderColor(0.4, 0.4, 0.4, 0.8)
+end
 
-    local autoSyncBtnText = autoSyncBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    autoSyncBtnText:SetPoint("LEFT", 6, 0)
-    autoSyncBtnText:SetPoint("RIGHT", -16, 0)
-    autoSyncBtnText:SetJustifyH("LEFT")
-    autoSyncBtnText:SetText("Disabled")
-
-    local autoSyncArrow = autoSyncBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    autoSyncArrow:SetPoint("RIGHT", -4, 0)
-    autoSyncArrow:SetText("v")
-
-    -- Popup menu frame
-    local autoSyncMenu = CreateFrame("Frame", nil, mainFrame, "BackdropTemplate")
-    autoSyncMenu:SetBackdrop({
-        bgFile = "Interface\\Buttons\\White8x8",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+local function askSave()
+    local layout, reason = ns.CurrentLayout()
+    if not layout then return say(false, reason) end
+    open({
+        title = "Save my current layout",
+        name = ns.LayoutName(layout),
+        pickSet = true,
+        yes = "Save",
+        text = function(name, uuid)
+            if uuid ~= NEW_SET and ns.FindSetLayout(uuid, ns.GetClassToken(), name, layout.tag) then
+                return ("\"%s\" is already in this set. It will be replaced."):format(name)
+            end
+        end,
+        accept = function(name, uuid) return ns.SaveCurrentLayout(uuid, name) end,
     })
-    autoSyncMenu:SetBackdropColor(0.1, 0.1, 0.15, 0.95)
-    autoSyncMenu:SetBackdropBorderColor(0.4, 0.4, 0.4, 0.8)
-    autoSyncMenu:SetFrameStrata("FULLSCREEN_DIALOG")
-    autoSyncMenu:SetClampedToScreen(true)
-    autoSyncMenu:Hide()
-
-    local autoSyncMenuRows = {}
-
-    local function GetAutoSyncDisplayName(uuid)
-        if not uuid then return "Disabled" end
-        local profile
-        if ns.IsPresetProfile(uuid) then
-            profile = ns.GetPresetProfile(uuid)
-        else
-            profile = ns.GetGlobalProfile(uuid)
-        end
-        if not profile then return "???" end
-        local name = profile.name
-        if ns.IsPresetProfile(uuid) then
-            name = name .. " (Preset)"
-        end
-        return name
-    end
-
-    local function RefreshAutoSyncDropdown()
-        local uuid = ns.db and ns.db.autoSyncProfile
-        autoSyncBtnText:SetText(GetAutoSyncDisplayName(uuid))
-    end
-
-    local function BuildAutoSyncMenu()
-        -- Hide old rows
-        for _, row in ipairs(autoSyncMenuRows) do
-            row:Hide()
-        end
-
-        local currentUUID = ns.db and ns.db.autoSyncProfile
-        local entries = {}
-
-        -- "Disabled" option
-        entries[#entries + 1] = { uuid = nil, text = "Disabled", isPreset = false }
-
-        -- Preset profiles
-        for presetID, preset in pairs(ns.presets or {}) do
-            entries[#entries + 1] = {
-                uuid = presetID,
-                text = "|cFFE6CC80" .. preset.name .. "|r (Preset)",
-                isPreset = true,
-            }
-        end
-
-        -- User profiles
-        local profiles = ns.GetGlobalProfileList()
-        for _, p in ipairs(profiles) do
-            entries[#entries + 1] = { uuid = p.uuid, text = p.name, isPreset = false }
-        end
-
-        local menuW = AUTOSYNC_BTN_W
-        local menuH = #entries * AUTOSYNC_ROW_H + 8  -- 4px padding top+bottom
-        autoSyncMenu:SetSize(menuW, menuH)
-
-        for i, entry in ipairs(entries) do
-            local row = autoSyncMenuRows[i]
-            if not row then
-                row = CreateFrame("Button", nil, autoSyncMenu)
-                row:SetHeight(AUTOSYNC_ROW_H)
-
-                row.bg = row:CreateTexture(nil, "BACKGROUND")
-                row.bg:SetAllPoints()
-                row.bg:SetColorTexture(0, 0, 0, 0)
-
-                row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                row.label:SetPoint("LEFT", 6, 0)
-                row.label:SetPoint("RIGHT", -20, 0)
-                row.label:SetJustifyH("LEFT")
-
-                row.check = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                row.check:SetPoint("RIGHT", -4, 0)
-
-                row:SetScript("OnEnter", function(self)
-                    self.bg:SetColorTexture(0.2, 0.2, 0.3, 0.6)
-                end)
-                row:SetScript("OnLeave", function(self)
-                    self.bg:SetColorTexture(0, 0, 0, 0)
-                end)
-
-                autoSyncMenuRows[i] = row
-            end
-
-            row:SetPoint("TOPLEFT", autoSyncMenu, "TOPLEFT", 4, -4 - (i - 1) * AUTOSYNC_ROW_H)
-            row:SetPoint("TOPRIGHT", autoSyncMenu, "TOPRIGHT", -4, -4 - (i - 1) * AUTOSYNC_ROW_H)
-            row.label:SetText(entry.text)
-
-            local isSelected = (currentUUID == entry.uuid)
-            row.check:SetText(isSelected and "|cFF00FF00>|r" or "")
-
-            local uuid = entry.uuid
-            row:SetScript("OnClick", function()
-                if ns.db then
-                    ns.db.autoSyncProfile = uuid
-                end
-                autoSyncMenu:Hide()
-                RefreshAutoSyncDropdown()
-                if mainFrame.RefreshMuteCheck then mainFrame.RefreshMuteCheck() end
-            end)
-
-            row:Show()
-        end
-    end
-
-    autoSyncBtn:SetScript("OnClick", function()
-        if autoSyncMenu:IsShown() then
-            autoSyncMenu:Hide()
-        else
-            BuildAutoSyncMenu()
-            autoSyncMenu:ClearAllPoints()
-            autoSyncMenu:SetPoint("BOTTOMRIGHT", autoSyncBtn, "TOPRIGHT", 0, 2)
-            autoSyncMenu:Show()
-        end
-    end)
-
-    -- Close menu when clicking elsewhere
-    autoSyncMenu:SetScript("OnShow", function(self)
-        self:SetPropagateKeyboardInput(true)
-    end)
-    autoSyncMenu:EnableMouse(true)
-    autoSyncMenu:SetScript("OnHide", function() end)
-
-    -- Close on Escape or clicking outside
-    local autoSyncCloseWatcher = CreateFrame("Frame", nil, UIParent)
-    autoSyncCloseWatcher:SetFrameStrata("DIALOG")
-    autoSyncCloseWatcher:SetAllPoints(UIParent)
-    autoSyncCloseWatcher:EnableMouse(true)
-    autoSyncCloseWatcher:SetScript("OnMouseDown", function()
-        autoSyncMenu:Hide()
-        autoSyncCloseWatcher:Hide()
-    end)
-    autoSyncCloseWatcher:Hide()
-
-    local origShow = autoSyncMenu.Show
-    autoSyncMenu.Show = function(self)
-        origShow(self)
-        autoSyncCloseWatcher:Show()
-    end
-    local origHide = autoSyncMenu.Hide
-    autoSyncMenu.Hide = function(self)
-        origHide(self)
-        autoSyncCloseWatcher:Hide()
-    end
-
-    local autoSyncLabel = mainFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    autoSyncLabel:SetPoint("RIGHT", autoSyncBtn, "LEFT", -4, 0)
-    autoSyncLabel:SetText("Auto-Sync:")
-
-    local autoSyncInfo = CreateFrame("Button", nil, mainFrame, "UIPanelInfoButton")
-    autoSyncInfo:SetPoint("RIGHT", autoSyncLabel, "LEFT", -2, 0)
-    autoSyncInfo:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Auto-Sync")
-        GameTooltip:AddLine("On login and /reload, compares this profile's layouts with your current Cooldown Manager layouts.", 1, 1, 1, true)
-        GameTooltip:AddLine("If they differ, you'll be prompted to apply the profile and reload the UI.", 1, 1, 1, true)
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Use 'Re-check' to clear a previous Skip and check again now.", 0.7, 0.7, 0.7, true)
-        GameTooltip:Show()
-    end)
-    autoSyncInfo:SetScript("OnLeave", GameTooltip_Hide)
-
-    -- "Mute" checkbox: per-character toggle to suppress the auto-sync prompt for the
-    -- current target. Checked = muted on this character; un-check re-checks immediately.
-    local muteCheck = CreateFrame("CheckButton", nil, mainFrame, "UICheckButtonTemplate")
-    muteCheck:SetSize(24, 24)
-    local muteLabel = muteCheck:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    muteLabel:SetText("Mute")
-    muteLabel:SetPoint("RIGHT", autoSyncInfo, "LEFT", -6, 0)
-    muteCheck:SetPoint("RIGHT", muteLabel, "LEFT", -1, 0)
-
-    local function RefreshMuteCheck()
-        local hasTarget = ns.db and ns.db.autoSyncProfile ~= nil
-        muteCheck:SetChecked(ns.IsAutoSyncMuted and ns.IsAutoSyncMuted())
-        if hasTarget then muteCheck:Enable() else muteCheck:Disable() end
-    end
-
-    muteCheck:SetScript("OnClick", function(self)
-        if ns.SetAutoSyncMuted then ns.SetAutoSyncMuted(self:GetChecked() and true or false) end
-    end)
-    muteCheck:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Mute auto-sync")
-        GameTooltip:AddLine("Stops the auto-sync prompt for this profile on THIS character.", 1, 1, 1, true)
-        GameTooltip:AddLine("Per-character. Un-check to re-enable and check again now.", 0.7, 0.7, 0.7, true)
-        GameTooltip:Show()
-    end)
-    muteCheck:SetScript("OnLeave", GameTooltip_Hide)
-
-    mainFrame.autoSyncDropdown = autoSyncBtn
-    mainFrame.RefreshAutoSyncDropdown = RefreshAutoSyncDropdown
-    mainFrame.RefreshMuteCheck = RefreshMuteCheck
-    RefreshAutoSyncDropdown()
-    RefreshMuteCheck()
-
-    ---------------------------------------------------------------------------
-    -- Sizing logic
-    ---------------------------------------------------------------------------
-
-    local function ApplySizing()
-        local w = mainFrame:GetWidth()
-        local h = mainFrame:GetHeight()
-        local inner = w - 2 * PADDING
-        local gap = 6 -- gap between columns
-
-        local leftW = math.floor(inner * COL_LEFT)
-        local centerW = math.floor(inner * COL_CENTER)
-        local rightW = inner - leftW - centerW - 2 * gap
-
-        -- Left column
-        mainFrame.leftCol:SetWidth(leftW)
-
-        -- Divider 1
-        local div1X = PADDING + leftW + gap / 2
-        mainFrame.divider1:ClearAllPoints()
-        mainFrame.divider1:SetPoint("TOP", mainFrame, "TOPLEFT", div1X, -38)
-        mainFrame.divider1:SetPoint("BOTTOM", mainFrame, "BOTTOMLEFT", div1X, 60)
-
-        -- Center column
-        local centerStartX = PADDING + leftW + gap
-        mainFrame.centerCol:ClearAllPoints()
-        mainFrame.centerCol:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", centerStartX, -38)
-        mainFrame.centerCol:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", centerStartX, 60)
-        mainFrame.centerCol:SetWidth(centerW)
-
-        -- Divider 2
-        local div2X = centerStartX + centerW + gap / 2
-        mainFrame.divider2:ClearAllPoints()
-        mainFrame.divider2:SetPoint("TOP", mainFrame, "TOPLEFT", div2X, -38)
-        mainFrame.divider2:SetPoint("BOTTOM", mainFrame, "BOTTOMLEFT", div2X, 60)
-
-        -- Right column
-        local rightStartX = centerStartX + centerW + gap
-        mainFrame.rightCol:ClearAllPoints()
-        mainFrame.rightCol:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", rightStartX, -38)
-        mainFrame.rightCol:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -PADDING, 60)
-
-        -- Scroll content widths
-        local leftScrollW = math.max(60, leftW - 26)
-        local centerScrollW = math.max(60, centerW - 26)
-        local rightScrollW = math.max(60, rightW - 26)
-
-        if mainFrame.profContent then mainFrame.profContent:SetWidth(leftScrollW) end
-        if mainFrame.contContent then mainFrame.contContent:SetWidth(centerScrollW) end
-        if mainFrame.blizzContent then mainFrame.blizzContent:SetWidth(centerScrollW) end
-        if mainFrame.tmplContent then mainFrame.tmplContent:SetWidth(rightScrollW) end
-
-        -- Center column layout: top part (profile contents) gets ~65% of column height,
-        -- bottom (Blizzard layouts) gets the rest
-        local colHeight = h - 38 - 60  -- total usable column height
-        local contScrollH = math.floor(colHeight * 0.60) - 18 -- minus header
-        local btnRowY = -(18 + contScrollH)
-        local blizzY = btnRowY - 28
-
-        mainFrame.contScroll:SetHeight(math.max(50, contScrollH))
-        mainFrame.centerBtnFrame:ClearAllPoints()
-        mainFrame.centerBtnFrame:SetPoint("TOPLEFT", mainFrame.centerCol, "TOPLEFT", 4, btnRowY)
-        mainFrame.centerBtnFrame:SetPoint("TOPRIGHT", mainFrame.centerCol, "TOPRIGHT", -4, btnRowY)
-
-        mainFrame.centerCol.blizzHeader:ClearAllPoints()
-        mainFrame.centerCol.blizzHeader:SetPoint("TOPLEFT", mainFrame.centerCol, "TOPLEFT", 4, blizzY)
-        mainFrame.centerCol.blizzManageBtn:ClearAllPoints()
-        mainFrame.centerCol.blizzManageBtn:SetPoint("TOPRIGHT", mainFrame.centerCol, "TOPRIGHT", -4, blizzY + 2)
-        mainFrame.centerCol.blizzSlotInfo:ClearAllPoints()
-        mainFrame.centerCol.blizzSlotInfo:SetPoint("RIGHT", mainFrame.centerCol.blizzManageBtn, "LEFT", -4, 0)
-
-        mainFrame.blizzScroll:ClearAllPoints()
-        mainFrame.blizzScroll:SetPoint("TOPLEFT", mainFrame.centerCol, "TOPLEFT", 4, blizzY - 18)
-        mainFrame.blizzScroll:SetPoint("BOTTOMRIGHT", mainFrame.centerCol, "BOTTOMRIGHT", -22, 0)
-
-        -- Left column: profile scroll fills available space (header + scroll)
-        local profScrollH = math.max(60, colHeight - 18)
-        mainFrame.profScroll:SetHeight(profScrollH)
-    end
-
-    mainFrame.ApplySizing = ApplySizing
-    mainFrame:SetScript("OnSizeChanged", function() ApplySizing() end)
-    ApplySizing()
-
-    return mainFrame
 end
 
----------------------------------------------------------------------------
--- Refresh: Global Profiles (left panel)
----------------------------------------------------------------------------
-
-local function RefreshProfileSection()
-    if not mainFrame then return end
-    local left = mainFrame.leftCol
-
-    ReleasePool("profileRows")
-    ReleasePool("profSectionHeaders")
-
-    local presets = ns.GetPresetProfileList()
-    local profiles = ns.GetGlobalProfileList()
-    local activeUUID = ns.GetActiveGlobalProfileUUID()
-
-    left.header:SetText(COLOR_YELLOW .. "Profiles|r")
-    left.countText:SetText(
-        activeUUID and (COLOR_GREEN .. "Active set|r") or (COLOR_DIM .. "No active|r")
-    )
-
-    local yOff = 0
-
-    -- Presets section
-    if #presets > 0 then
-        local presetHdr = GetOrCreateFrame("profSectionHeaders", CreateClassGroupHeader, mainFrame.profContent)
-        presetHdr:SetPoint("TOPLEFT", 0, yOff)
-        presetHdr:SetPoint("TOPRIGHT", 0, yOff)
-        presetHdr.text:SetText(COLOR_ORANGE .. "Presets|r")
-        presetHdr.line:SetColorTexture(0.5, 0.38, 0.15, 0.6)
-        yOff = yOff - 20
-
-        for _, p in ipairs(presets) do
-            local row = GetOrCreateFrame("profileRows", CreateProfileListRow, mainFrame.profContent)
-            row:SetPoint("TOPLEFT", 0, yOff)
-            row:SetPoint("TOPRIGHT", 0, yOff)
-
-            local isSelected = (p.uuid == selectedProfileUUID)
-            row.isActive = false
-            row.isSelected = isSelected
-            row.isPreset = true
-
-            if isSelected then
-                row.marker:SetText(COLOR_ORANGE .. ">" .. "|r")
-                row.bg:SetColorTexture(0.25, 0.2, 0.12, 0.5)
-                row.nameText:SetTextColor(0.9, 0.8, 0.5)
-            else
-                row.marker:SetText("")
-                row.bg:SetColorTexture(0.18, 0.15, 0.12, 0.3)
-                row.nameText:SetTextColor(0.9, 0.8, 0.5)
+local function askSaveAll(count)
+    open({
+        title = ("Save all %d layouts of this character"):format(count),
+        pickSet = true,
+        yes = "Save all",
+        text = function(_, uuid)
+            local names = {}
+            for _, entry in ipairs(uuid ~= NEW_SET and ns.GetGlobalProfile(uuid).layouts[ns.GetClassToken()] or {}) do
+                names[#names + 1] = entry.name
             end
-
-            row.nameText:SetText(p.name)
-            row.infoText:SetText(COLOR_DIM .. p.layoutCount .. "L " .. p.classCount .. "C|r")
-
-            -- Hide edit buttons for presets
-            row.renBtn:Hide()
-            row.delBtn:Hide()
-
-            local uuid = p.uuid
-            row:SetScript("OnMouseUp", function(self, button)
-                if button == "LeftButton" then
-                    selectedProfileUUID = uuid
-                    RefreshAll()
-                end
-            end)
-
-            -- Preset-specific hover colors
-            row:SetScript("OnEnter", function(self)
-                self.bg:SetColorTexture(0.25, 0.2, 0.12, 0.4)
-            end)
-            row:SetScript("OnLeave", function(self)
-                if self.isSelected then
-                    self.bg:SetColorTexture(0.25, 0.2, 0.12, 0.5)
-                else
-                    self.bg:SetColorTexture(0.18, 0.15, 0.12, 0.3)
-                end
-            end)
-
-            yOff = yOff - ROW_HEIGHT
-        end
-    end
-
-    -- My Profiles section
-    local myHdr = GetOrCreateFrame("profSectionHeaders", CreateClassGroupHeader, mainFrame.profContent)
-    myHdr:SetPoint("TOPLEFT", 0, yOff)
-    myHdr:SetPoint("TOPRIGHT", 0, yOff)
-    myHdr.text:SetText(COLOR_YELLOW .. "My Profiles (" .. #profiles .. ")|r")
-    myHdr.line:SetColorTexture(0.4, 0.35, 0.1, 0.6)
-    yOff = yOff - 20
-
-    -- Position the "New" button inside scroll content
-    mainFrame.newBtn:SetParent(mainFrame.profContent)
-    mainFrame.newBtn:ClearAllPoints()
-    mainFrame.newBtn:SetPoint("TOPLEFT", 0, yOff)
-    mainFrame.newBtn:Show()
-    yOff = yOff - 24
-
-    for _, p in ipairs(profiles) do
-        local row = GetOrCreateFrame("profileRows", CreateProfileListRow, mainFrame.profContent)
-        row:SetPoint("TOPLEFT", 0, yOff)
-        row:SetPoint("TOPRIGHT", 0, yOff)
-
-        local isActive = (p.uuid == activeUUID)
-        local isSelected = (p.uuid == selectedProfileUUID)
-        row.isActive = isActive
-        row.isSelected = isSelected
-        row.isPreset = false
-
-        if isActive and isSelected then
-            row.marker:SetText(COLOR_GREEN .. ">" .. "|r")
-            row.bg:SetColorTexture(0.15, 0.25, 0.35, 0.4)
-            row.nameText:SetTextColor(0.3, 0.85, 1.0)
-        elseif isSelected then
-            row.marker:SetText(COLOR_ORANGE .. ">" .. "|r")
-            row.bg:SetColorTexture(0.25, 0.2, 0.35, 0.5)
-            row.nameText:SetTextColor(0.9, 0.9, 0.9)
-        elseif isActive then
-            row.marker:SetText("")
-            row.bg:SetColorTexture(0.15, 0.25, 0.35, 0.4)
-            row.nameText:SetTextColor(0.3, 0.85, 1.0)
-        else
-            row.marker:SetText("")
-            row.bg:SetColorTexture(0.15, 0.15, 0.25, 0.3)
-            row.nameText:SetTextColor(0.9, 0.9, 0.9)
-        end
-
-        row.nameText:SetText(p.name)
-        row.infoText:SetText(COLOR_DIM .. p.layoutCount .. "L " .. p.classCount .. "C|r")
-
-        -- Show edit buttons (may have been hidden for preset rows)
-        row.renBtn:Show()
-        row.delBtn:Show()
-
-        local uuid = p.uuid
-        local pName = p.name
-        row:SetScript("OnMouseUp", function(self, button)
-            if button == "LeftButton" then
-                selectedProfileUUID = uuid
-                ns.SetActiveGlobalProfileUUID(uuid)
-                RefreshAll()
+            if #names > 0 then
+                return ("They replace what this set has for %s now: %s."):format(className(ns.GetClassToken()), table.concat(names, ", "))
             end
-        end)
-
-        -- Reset hover handlers for user profile rows
-        row:SetScript("OnEnter", function(self)
-            self.bg:SetColorTexture(0.2, 0.2, 0.35, 0.4)
-        end)
-        row:SetScript("OnLeave", function(self)
-            if self.isActive then
-                self.bg:SetColorTexture(0.15, 0.25, 0.35, 0.4)
-            elseif self.isSelected then
-                self.bg:SetColorTexture(0.25, 0.2, 0.35, 0.5)
-            else
-                self.bg:SetColorTexture(0.15, 0.15, 0.25, 0.3)
-            end
-        end)
-
-        row.renBtn:SetScript("OnClick", function()
-            local dialog = StaticPopup_Show("CMP_RENAME_GLOBAL_PROFILE", pName)
-            if dialog then dialog.data = { uuid = uuid, oldName = pName } end
-        end)
-
-        row.delBtn:SetScript("OnClick", function()
-            local dialog = StaticPopup_Show("CMP_DELETE_GLOBAL_PROFILE", pName)
-            if dialog then dialog.data = { uuid = uuid } end
-        end)
-
-        yOff = yOff - ROW_HEIGHT
-    end
-
-    mainFrame.profContent:SetHeight(math.max(1, math.abs(yOff)))
+        end,
+        accept = function(_, uuid) return ns.SyncBlizzardToGlobalProfile(uuid) end,
+    })
 end
 
----------------------------------------------------------------------------
--- Refresh: Profile Contents (center panel, upper)
----------------------------------------------------------------------------
+local function askDelete(what, detail, delete)
+    open({ title = ("Delete \"%s\"?"):format(what), text = detail, yes = "Delete", accept = function()
+        local ok, reason = delete()
+        return ok, ok and ("Deleted: %s."):format(what) or reason
+    end })
+end
 
-local function RefreshProfileContents()
-    if not mainFrame then return end
-    local center = mainFrame.centerCol
+local function askRename(old, rename)
+    open({ title = ("Rename \"%s\""):format(old), name = old, yes = "Rename", accept = function(name)
+        local ok, reason = rename(name)
+        return ok, ok and ("Renamed to %s."):format(name) or reason
+    end })
+end
 
-    ReleasePool("contHeaders")
-    ReleasePool("contRows")
-    ReleasePool("contEmpty")
+local function openCooldownManager()
+    if InCombatLockdown() then return say(false, "The Cooldown Manager cannot be opened in combat.") end
+    if ns.EnsureCDMLoaded() then CooldownViewerSettings:Show() end
+end
 
-    if not selectedProfileUUID then
-        center.header:SetText(COLOR_YELLOW .. "Profile Contents|r")
-        center.profileNameText:SetText("")
-        center.hint:Show()
-        mainFrame.contContent:SetHeight(20)
-        mainFrame.syncBtn:Hide()
-        mainFrame.loadBtn:Hide()
-        mainFrame.copyProfileBtn:Hide()
-        mainFrame.websiteBtn:Hide()
-        return
+local function describe(tag, name, own, active, shown)
+    local spec = select(2, ns.TagInfo(tag))
+    local named = (shown or name) == spec
+    if not own then return named and "" or spec end
+    if active and active.tag == tag and active.name == name then return named and "In use" or spec .. ", in use", true end
+    if tag ~= ns.CurrentTag() then return named and "For another spec" or spec .. ", for another spec" end
+    return named and "For your spec" or spec
+end
+
+local function drawCurrent(blob, active)
+    local count = blob and #blob.layouts or 0
+    local spec = ns.CurrentTag() and select(2, ns.TagInfo(ns.CurrentTag())) or ""
+    openBox(("In use now: %s %s"):format(spec, className(ns.GetClassToken())), nil, ("%d of %d slots"):format(count, Blob.MAX_LAYOUTS))
+    if not blob then
+        noteRow("The Cooldown Manager is not loaded yet.")
+    elseif not active then
+        noteRow("You use Blizzard's default layout, so there is nothing to save yet. Open the Cooldown Manager, arrange your icons, then come back and save. Or load a ready-made layout below.")
     end
+    for _, layout in ipairs(blob and blob.layouts or {}) do
+        local sub, highlight = describe(layout.tag, layout.name, true, active)
+        layoutRow(ns.LayoutName(layout), sub, {}, highlight)
+    end
+    local row = addRow(34)
+    row.name:SetText("")
+    row.sub:SetText("")
+    row.rule:SetShown(count > 0)
+    local buttons = { { text = "Open Cooldown Manager", width = 150, click = openCooldownManager } }
+    if count > 1 then table.insert(buttons, 1, { text = "Save all", width = 70, click = function() askSaveAll(count) end }) end
+    if active then table.insert(buttons, 1, { text = "Save my current layout", width = 160, primary = true, click = askSave }) end
+    setButtons(row, buttons, -8)
+    closeBox()
+end
 
-    center.hint:Hide()
+local function otherClasses(set)
+    local names = {}
+    for _, token in ipairs(ns.CLASS_TOKENS) do
+        if set.layouts[token] and #set.layouts[token] > 0 then names[#names + 1] = className(token) end
+    end
+    return #names > 0 and " It has layouts for: " .. table.concat(names, ", ") .. "." or ""
+end
 
-    local isPreset = ns.IsPresetProfile(selectedProfileUUID)
-    local profile
-    if isPreset then
-        profile = ns.GetPresetProfile(selectedProfileUUID)
+local function drawSet(set, own, active)
+    local class = shownClass
+    local entries = set.layouts[class] or {}
+    local buttons = {}
+    if #entries > 0 then
+        if own then buttons[1] = { text = "Load all", click = function() askLoadSet(set) end } end
+        buttons[#buttons + 1] = { text = "Share", click = function() share(set.name, entries) end }
+    end
+    if set.isPreset then
+        buttons[#buttons + 1] = { text = "Copy to my sets", width = 104, click = function()
+            local uuid, reason = ns.CopyPresetToUserProfile(set.uuid)
+            say(uuid, uuid and ("Copied to %s."):format(ns.GetGlobalProfile(uuid).name) or reason)
+        end }
     else
-        profile = ns.GetGlobalProfile(selectedProfileUUID)
+        buttons[#buttons + 1] = { text = "Rename", click = function()
+            askRename(set.name, function(name) return ns.RenameGlobalProfile(set.uuid, name) end)
+        end }
+        buttons[#buttons + 1] = { text = "Delete", click = function()
+            askDelete(set.name, "The set and all its layouts go away for every character." .. otherClasses(set), function() return ns.DeleteGlobalProfile(set.uuid) end)
+        end }
     end
-    if not profile then
-        center.header:SetText(COLOR_YELLOW .. "Profile Contents|r")
-        center.profileNameText:SetText(COLOR_RED .. "Not found|r")
-        mainFrame.contContent:SetHeight(20)
-        mainFrame.syncBtn:Hide()
-        mainFrame.loadBtn:Hide()
-        mainFrame.copyProfileBtn:Hide()
-        mainFrame.websiteBtn:Hide()
-        return
-    end
+    openBox(set.isPreset and "Ready-made by " .. set.author or set.name, buttons)
 
-    if isPreset then
-        center.header:SetText(COLOR_ORANGE .. "Preset Contents|r")
-        center.profileNameText:SetText("|cFFE6CC80" .. profile.name .. "|r")
-        mainFrame.syncBtn:Hide()
-        mainFrame.copyProfileBtn:ClearAllPoints()
-        mainFrame.copyProfileBtn:SetPoint("LEFT", 0, 0)
-        mainFrame.copyProfileBtn:Show()
-        mainFrame.loadBtn:ClearAllPoints()
-        mainFrame.loadBtn:SetPoint("LEFT", mainFrame.copyProfileBtn, "RIGHT", 4, 0)
-        mainFrame.loadBtn:Show()
-        if profile.url then
-            mainFrame.websiteBtn:Show()
-        else
-            mainFrame.websiteBtn:Hide()
+    if #entries == 0 then noteRow(("Nothing for %s here yet.%s"):format(className(class), otherClasses(set))) end
+    for i, entry in ipairs(entries) do
+        local first = ns.EntryLayouts(entry)[1]
+        local row = {}
+        if own and first then row[1] = { text = "Load", click = function() run(ns.LoadLayout, set.uuid, class, entry) end } end
+        if first then row[#row + 1] = { text = "Share", click = function() share(entry.name, { entry }) end } end
+        if not set.isPreset then
+            row[#row + 1] = { text = "Rename", click = function()
+                askRename(entry.name, function(name) return ns.RenameLayoutInProfile(set.uuid, class, i, name) end)
+            end }
+            row[#row + 1] = { text = "Delete", click = function()
+                askDelete(entry.name, ("It goes away from the set \"%s\". The game keeps what it has now."):format(set.name), function() return ns.RemoveLayoutFromProfile(set.uuid, class, i) end)
+            end }
         end
-    else
-        center.header:SetText(COLOR_YELLOW .. "Profile Contents|r")
-        center.profileNameText:SetText(COLOR_TITLE .. profile.name .. "|r")
-        mainFrame.syncBtn:Show()
-        mainFrame.loadBtn:ClearAllPoints()
-        mainFrame.loadBtn:SetPoint("LEFT", mainFrame.syncBtn, "RIGHT", 4, 0)
-        mainFrame.loadBtn:Show()
-        mainFrame.copyProfileBtn:Hide()
-        mainFrame.websiteBtn:Hide()
+        local sub, highlight = "This layout cannot be read.", nil
+        local shown = set.isPreset and entry.name:gsub("^" .. set.author .. " %- ", "") or entry.name
+        if first then sub, highlight = describe(first.tag, entry.name, own, active, shown) end
+        layoutRow(shown, sub, row, highlight)
     end
-
-    local layouts
-    if isPreset then
-        layouts = ns.GetPresetLayouts(selectedProfileUUID)
-    else
-        layouts = ns.GetProfileLayouts(selectedProfileUUID)
-    end
-
-    if #layouts == 0 then
-        -- Own pool: never share with CreateProfileLayoutRow frames, or a recycled
-        -- bare empty-state frame (no .nameText) gets used as a layout row and crashes.
-        local emptyText = GetOrCreateFrame("contEmpty", function(parent)
-            local f = CreateFrame("Frame", nil, parent)
-            f:SetHeight(20)
-            f.text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            f.text:SetPoint("LEFT", 8, 0)
-            return f
-        end, mainFrame.contContent)
-        emptyText:SetPoint("TOPLEFT", 0, 0)
-        emptyText:SetPoint("TOPRIGHT", 0, 0)
-        -- Hide buttons from recycled layout rows
-        if emptyText.renameBtn then emptyText.renameBtn:Hide() end
-        if emptyText.expBtn then emptyText.expBtn:Hide() end
-        if emptyText.libBtn then emptyText.libBtn:Hide() end
-        if emptyText.delBtn then emptyText.delBtn:Hide() end
-        if emptyText.text then
-            emptyText.text:SetText(COLOR_DIM .. "No layouts. Use Sync or add from Library.|r")
-        end
-        if emptyText.nameText then
-            emptyText.nameText:SetText(COLOR_DIM .. "No layouts. Use Sync or add from Library.|r")
-        end
-        mainFrame.contContent:SetHeight(24)
-        return
-    end
-
-    local groups = GroupByClass(layouts)
-    local yOff = 0
-
-    for _, group in ipairs(groups) do
-        -- Class header
-        local hdr = GetOrCreateFrame("contHeaders", CreateClassGroupHeader, mainFrame.contContent)
-        hdr:SetPoint("TOPLEFT", 0, yOff)
-        hdr:SetPoint("TOPRIGHT", 0, yOff)
-        hdr.text:SetText("|cFF" .. group.color .. group.displayName .. "|r")
-        SetClassHeaderColor(hdr, group.color)
-        yOff = yOff - 20
-
-        for _, layout in ipairs(group.items) do
-            local row = GetOrCreateFrame("contRows", CreateProfileLayoutRow, mainFrame.contContent)
-            row:SetPoint("TOPLEFT", 0, yOff)
-            row:SetPoint("TOPRIGHT", 0, yOff)
-
-            -- Show/hide buttons based on preset vs user profile
-            if row.expBtn then row.expBtn:Show() end
-            if row.libBtn then row.libBtn:Show() end
-            if isPreset then
-                if row.renameBtn then row.renameBtn:Hide() end
-                if row.delBtn then row.delBtn:Hide() end
-            else
-                if row.renameBtn then row.renameBtn:Show() end
-                if row.delBtn then row.delBtn:Show() end
-            end
-
-            row.nameText:SetText(layout.name)
-            row.nameText:SetTextColor(0.9, 0.9, 0.9)
-
-            local cls = layout.class
-            local idx = layout.index
-            local pUUID = selectedProfileUUID
-            local layoutName = layout.name
-
-            -- Rename button (user profiles only)
-            if not isPreset then
-                row.renameBtn:SetScript("OnClick", function()
-                    local dialog = StaticPopup_Show("CMP_RENAME_PROFILE_LAYOUT", layoutName)
-                    if dialog then
-                        dialog.data = { profileUUID = pUUID, class = cls, index = idx, oldName = layoutName }
-                    end
-                end)
-                row.renameBtn:SetScript("OnEnter", function(self)
-                    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                    GameTooltip:SetText("Rename Layout")
-                    GameTooltip:Show()
-                end)
-                row.renameBtn:SetScript("OnLeave", GameTooltip_Hide)
-            end
-
-            -- Export button
-            row.expBtn:SetScript("OnClick", function()
-                if layout.data then
-                    local str, err = ns.ExportSingleLayout(layout.data, layoutName, cls, layout.spec)
-                    if str then
-                        ns.ShowExportStringWindow(str, "Layout: " .. layoutName)
-                    else
-                        ns.Print("|cFFFF0000Error:|r " .. (err or "Export failed."))
-                    end
-                else
-                    ns.Print("No data for this layout.")
-                end
-            end)
-            row.expBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Export Layout")
-                GameTooltip:AddLine("Export as a shareable string.", 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            row.expBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            -- Save/Copy to Library button
-            if isPreset then
-                row.libBtn:SetScript("OnClick", function()
-                    local uuid, err = ns.CopyPresetLayoutToLibrary(pUUID, cls, idx)
-                    if not uuid then
-                        ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
-                    end
-                end)
-            else
-                row.libBtn:SetScript("OnClick", function()
-                    local uuid, err = ns.SaveLayoutAsTemplate(pUUID, cls, idx)
-                    if not uuid then
-                        ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
-                    end
-                end)
-            end
-            row.libBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Save to Library")
-                GameTooltip:AddLine("Copy this layout to the\nTemplate Library.", 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            row.libBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            -- Remove button (user profiles only)
-            if not isPreset then
-                row.delBtn:SetScript("OnClick", function()
-                    local ok, err = ns.RemoveLayoutFromProfile(pUUID, cls, idx)
-                    if not ok then
-                        ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
-                    end
-                end)
-                row.delBtn:SetScript("OnEnter", function(self)
-                    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                    GameTooltip:SetText("Remove from Profile")
-                    GameTooltip:Show()
-                end)
-                row.delBtn:SetScript("OnLeave", GameTooltip_Hide)
-            end
-
-            yOff = yOff - ROW_HEIGHT
-        end
-    end
-
-    mainFrame.contContent:SetHeight(math.max(1, math.abs(yOff)))
+    closeBox()
 end
 
----------------------------------------------------------------------------
--- Refresh: Blizzard Layouts (center panel, lower)
----------------------------------------------------------------------------
-
-local function RefreshBlizzardSection()
-    if not mainFrame then return end
-    local center = mainFrame.centerCol
-
-    ReleasePool("blizzHeaders")
-    ReleasePool("blizzRows")
-
-    local layouts = ns.GetBlizzardLayouts()
-    local userCount = 0
-    for _, l in ipairs(layouts) do
-        if not l.isDefault then userCount = userCount + 1 end
+local function drawTemplates(own, active)
+    local list = {}
+    for _, template in ipairs(ns.GetTemplateList()) do
+        if not template.class or template.class == shownClass then list[#list + 1] = template end
     end
-
-    center.blizzHeader:SetText(COLOR_YELLOW .. "Blizzard Layouts (" .. userCount .. "/5)|r")
-    center.blizzSlotInfo:SetText(
-        ns.HasFreeBlizzardSlot()
-            and (COLOR_GREEN .. (5 - userCount) .. " free|r")
-            or (COLOR_RED .. "Full|r")
-    )
-
-    if #layouts == 0 then
-        mainFrame.blizzContent:SetHeight(20)
-        return
-    end
-
-    local groups = GroupByClass(layouts)
-    local yOff = 0
-
-    for _, group in ipairs(groups) do
-        local hdr = GetOrCreateFrame("blizzHeaders", CreateClassGroupHeader, mainFrame.blizzContent)
-        hdr:SetPoint("TOPLEFT", 0, yOff)
-        hdr:SetPoint("TOPRIGHT", 0, yOff)
-        hdr.text:SetText("|cFF" .. group.color .. group.displayName .. "|r")
-        SetClassHeaderColor(hdr, group.color)
-        yOff = yOff - 20
-
-        for _, l in ipairs(group.items) do
-            local row = GetOrCreateFrame("blizzRows", CreateBlizzRow, mainFrame.blizzContent)
-            row:SetPoint("TOPLEFT", 0, yOff)
-            row:SetPoint("TOPRIGHT", 0, yOff)
-
-            row.nameText:SetText(l.name)
-            row.marker:SetText("")
-            row.bg:SetColorTexture(0.15, 0.15, 0.15, 0.2)
-            row.nameText:SetTextColor(0.7, 0.7, 0.7)
-
-            yOff = yOff - ROW_HEIGHT
+    if #list == 0 then return end
+    openBox("Templates from older versions")
+    for _, template in ipairs(list) do
+        local first, row = ns.EntryLayouts(ns.GetTemplateByUUID(template.uuid))[1], {}
+        if first and own then row[1] = { text = "Load", click = function() run(ns.LoadTemplate, template.uuid) end } end
+        if first then
+            row[#row + 1] = { text = "Share", click = function() share(template.name, { template }) end }
+            row[#row + 1] = { text = "Add to set", width = 72, click = function()
+                open({ title = ("Add \"%s\" to a set"):format(template.name), pickSet = true, yes = "Add", accept = function(_, uuid)
+                    local ok, reason = ns.AddTemplateToProfile(uuid, template.uuid)
+                    return ok, ok and ("Added to %s."):format(ns.GetGlobalProfile(uuid).name) or reason
+                end })
+            end }
         end
+        row[#row + 1] = { text = "Delete", click = function()
+            askDelete(template.name, "The template goes away for every character. Copies of it in your sets stay.", function() return ns.DeleteTemplate(template.uuid) end)
+        end }
+        local sub, highlight = "This template cannot be read.", nil
+        if first then sub, highlight = describe(first.tag, template.name, own, active) end
+        layoutRow(template.name, sub, row, highlight)
     end
-
-    mainFrame.blizzContent:SetHeight(math.max(1, math.abs(yOff)))
+    closeBox()
 end
 
----------------------------------------------------------------------------
--- Refresh: Template Library (right panel)
----------------------------------------------------------------------------
+local function drawCopies()
+    local list, active = ns.GetProfileList(), ns.GetActiveProfileName()
+    if #list < 2 then return end
+    openBox("Copies of this character (/cm save)")
+    for _, copy in ipairs(list) do
+        local row = {}
+        if copy.name ~= active then
+            row[1] = { text = "Load", click = function()
+                open({
+                    title = ("Load the copy \"%s\"?"):format(copy.name),
+                    text = "It replaces all layouts of this character. The copy you use now keeps the present ones.",
+                    yes = LOAD,
+                    accept = function() return ns.LoadProfile(copy.name, true) end,
+                })
+            end }
+            row[2] = { text = "Delete", click = function()
+                askDelete(copy.name, "Only this copy goes away. The game keeps what it has now.", function() return ns.DeleteProfile(copy.name) end)
+            end }
+        end
+        layoutRow(copy.name, copy.name == active and "In use, follows your changes" or date("Saved on %Y-%m-%d", copy.modified), row, copy.name == active)
+    end
+    closeBox()
+end
 
--- Defined here (not ProfileStore.lua) because OnAccept needs the UI-local
--- selection state and RefreshAll.
-StaticPopupDialogs["CMP_COPY_PRESET_ADD_TEMPLATE"] = {
-    text = "CM Profiles\n'%s' is a read-only preset.\nCopy it to My Profiles and add '%s' to the copy?",
-    button1 = "Copy & Add", button2 = "Cancel",
-    timeout = 0, whileDead = true, hideOnEscape = true,
-    OnAccept = function(self, data)
-        if not data then return end
-        local uuid, count = ns.CopyPresetToUserProfile(data.presetId)
-        if not uuid then
-            ns.Print("|cFFFF0000Error:|r " .. (count or "Copy failed."))
-            return
-        end
-        selectedProfileUUID = uuid
-        local ok, err = ns.AddTemplateToProfile(uuid, data.templateUUID)
-        if ok then
-            ns.Print(COLOR_GREEN .. "Copied preset and added template.|r")
+pages.layouts = {
+    title = "Layouts",
+    build = function(self)
+        self.label = newText(content, "GameFontHighlightSmall", T.text)
+        self.label:SetText("Class")
+        self.label:SetPoint("TOPLEFT", 2, -5)
+        self.class = UI.Dropdown(content, classOptions(), 160, 22, function(value)
+            shownClass = value
+            ns.RefreshUI()
+        end)
+        self.class:SetPoint("TOPLEFT", 42, 0)
+        self.class:Select(shownClass)
+    end,
+    show = function(self, on)
+        self.label:SetShown(on)
+        self.class:SetShown(on)
+    end,
+    draw = function()
+        local own = shownClass == ns.GetClassToken()
+        local blob = ns.CurrentBlob()
+        local active = blob and ns.CurrentTag() and Blob.ActiveFor(blob, ns.CurrentTag())
+        cursor = 22 + GAP
+        if own then
+            drawCurrent(blob, active)
         else
-            ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
+            openBox(className(shownClass))
+            noteRow(("You can share these layouts and sort them. To load them, log in on a character of this class: %s."):format(className(shownClass)))
+            closeBox()
         end
-        RefreshAll()
+        local sets = ns.GetGlobalProfileList()
+        for _, set in ipairs(sets) do drawSet(set, own, active) end
+        if #sets == 0 then
+            openBox("My layouts")
+            noteRow("Nothing saved yet. Press \"Save my current layout\" to keep the layout you use now. All your characters of this class can load it.")
+            closeBox()
+        end
+        for _, set in ipairs(ns.GetPresetProfileList()) do drawSet(set, own, active) end
+        drawTemplates(own, active)
+        if own then drawCopies() end
     end,
 }
 
-local function RefreshTemplateSection()
-    if not mainFrame then return end
-    local right = mainFrame.rightCol
+---------------------------------------------------------------------------
+-- Share page
+---------------------------------------------------------------------------
 
-    ReleasePool("tmplHeaders")
-    ReleasePool("tmplRows")
-
-    local templates = ns.GetTemplateList()
-    local count = #templates
-
-    right.header:SetText(COLOR_YELLOW .. "Template Library|r")
-    right.countText:SetText(COLOR_DIM .. count .. " template(s)|r")
-
-    if count == 0 then
-        mainFrame.tmplContent:SetHeight(20)
-        return
-    end
-
-    local groups = GroupByClass(templates)
-    local yOff = 0
-
-    for _, group in ipairs(groups) do
-        local hdr = GetOrCreateFrame("tmplHeaders", CreateClassGroupHeader, mainFrame.tmplContent)
-        hdr:SetPoint("TOPLEFT", 0, yOff)
-        hdr:SetPoint("TOPRIGHT", 0, yOff)
-        hdr.text:SetText("|cFF" .. group.color .. group.displayName .. "|r")
-        SetClassHeaderColor(hdr, group.color)
-        yOff = yOff - 20
-
-        for _, tmpl in ipairs(group.items) do
-            local row = GetOrCreateFrame("tmplRows", CreateTemplateRow, mainFrame.tmplContent)
-            row:SetPoint("TOPLEFT", 0, yOff)
-            row:SetPoint("TOPRIGHT", 0, yOff)
-
-            row.nameText:SetText(tmpl.name)
-            row.nameText:SetTextColor(0.9, 0.8, 0.6)
-
-            local tmplUUID = tmpl.uuid
-            local tmplName = tmpl.name
-
-            -- Add to profile button
-            local targetIsPreset = ns.IsPresetProfile(selectedProfileUUID)
-            row.profBtn:SetScript("OnClick", function()
-                if not selectedProfileUUID then
-                    ns.Print("Select a profile first.")
-                    return
-                end
-                if targetIsPreset then
-                    local preset = ns.GetPresetProfile(selectedProfileUUID)
-                    local dialog = StaticPopup_Show("CMP_COPY_PRESET_ADD_TEMPLATE",
-                        preset and preset.name or "?", tmplName)
-                    if dialog then
-                        dialog.data = { presetId = selectedProfileUUID, templateUUID = tmplUUID }
-                    end
-                    return
-                end
-                local ok, err = ns.AddTemplateToProfile(selectedProfileUUID, tmplUUID)
-                if not ok then
-                    ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
-                end
-            end)
-            row.profBtn:SetEnabled(selectedProfileUUID ~= nil)
-            row.profBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Add to Profile")
-                if targetIsPreset then
-                    GameTooltip:AddLine("Preset is read-only.\nClick to copy it into My Profiles\nand add this template to the copy.", 1, 0.82, 0, true)
-                elseif selectedProfileUUID then
-                    local profile = ns.GetGlobalProfile(selectedProfileUUID)
-                    GameTooltip:AddLine("Copy this template into\n'" .. (profile and profile.name or "?") .. "'.", 1, 1, 1, true)
-                else
-                    GameTooltip:AddLine("Select a profile first.", 1, 0.5, 0.5, true)
-                end
-                GameTooltip:Show()
-            end)
-            row.profBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            -- Export button
-            row.expBtn:SetScript("OnClick", function()
-                local str, err = ns.ExportTemplate(tmplUUID)
-                if str then
-                    ns.ShowExportStringWindow(str, "Template: " .. tmplName)
-                else
-                    ns.Print("|cFFFF0000Error:|r " .. (err or "Export failed."))
-                end
-            end)
-            row.expBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Export Template")
-                GameTooltip:AddLine("Export as a shareable string.", 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            row.expBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            -- Edit button
-            row.editBtn:SetScript("OnClick", function()
-                ns.ShowEditTemplateWindow(tmplUUID)
-            end)
-            row.editBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Edit Template")
-                GameTooltip:AddLine("Edit name, class, spec, and layout data.", 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            row.editBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            -- Delete button
-            row.delBtn:SetScript("OnClick", function()
-                local dialog = StaticPopup_Show("CMP_DELETE_TEMPLATE", tmplName)
-                if dialog then
-                    dialog.data = { uuid = tmplUUID }
-                end
-            end)
-            row.delBtn:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Delete Template")
-                GameTooltip:Show()
-            end)
-            row.delBtn:SetScript("OnLeave", GameTooltip_Hide)
-
-            yOff = yOff - ROW_HEIGHT
+local function readOnlyInput(parent, width)
+    local input = UI.Input(parent, width)
+    input:SetMaxLetters(0)
+    input:SetScript("OnTextChanged", function(self, typed)
+        if typed then
+            self:SetText(self.value or "")
+            self:HighlightText()
         end
+    end)
+    input:HookScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    function input:Fill(text)
+        self.value = text
+        self:SetText(text)
+        self:SetCursorPosition(0)
+    end
+    return input
+end
+
+local function describeImport()
+    local byClass, order = {}, {}
+    for _, entry in ipairs(import.entries) do
+        if not byClass[entry.class] then
+            byClass[entry.class] = 0
+            order[#order + 1] = entry.class
+        end
+        byClass[entry.class] = byClass[entry.class] + 1
+    end
+    local count = #import.entries
+    local text = count == 1 and ("1 layout: %s, %s %s"):format(import.entries[1].name, import.entries[1].spec, className(order[1]))
+        or #order == 1 and ("%d layouts for %s"):format(count, className(order[1]))
+        or ("%d layouts for %d classes"):format(count, #order)
+    if import.skipped > 0 then text = text .. (". %d cannot be read and will be left out"):format(import.skipped) end
+    return text .. "."
+end
+
+pages.share = {
+    title = "Share",
+    build = function(self)
+        self.out = readOnlyInput(content, INNER_W)
+
+        self.well = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        self.well:SetSize(INNER_W, 84)
+        self.well:SetBackdrop(UI.FLAT)
+        self.well:SetBackdropColor(unpack(T.well))
+        self.well:SetBackdropBorderColor(unpack(T.control))
+        self.well:EnableMouse(true)
+        self.pasteScroll = UI.ScrollFrame(self.well)
+        self.pasteScroll:SetPoint("TOPLEFT", 6, -6)
+        self.pasteScroll:SetPoint("BOTTOMRIGHT", -GUTTER - 4, 6)
+        self.paste = CreateFrame("EditBox", nil, self.pasteScroll)
+        self.paste:SetMultiLine(true)
+        self.paste:SetAutoFocus(false)
+        self.paste:SetMaxLetters(0)
+        self.paste:SetFontObject("GameFontHighlightSmall")
+        self.paste:SetWidth(INNER_W - 24 - GUTTER)
+        self.pasteScroll:SetScrollChild(self.paste)
+        self.well:SetScript("OnMouseDown", function() self.paste:SetFocus() end)
+        self.paste:SetScript("OnEditFocusGained", function() self.well:SetBackdropBorderColor(unpack(T.underline)) end)
+        self.paste:SetScript("OnEditFocusLost", function() self.well:SetBackdropBorderColor(unpack(T.control)) end)
+        self.paste:SetScript("OnEscapePressed", self.paste.ClearFocus)
+        self.paste:SetScript("OnTextChanged", function(edit)
+            local text = edit:GetText()
+            if text == self.text then return end
+            self.text, imported, import, self.reason = text, nil, nil, nil
+            if text:match("%S") then import, self.reason = ns.ReadImport(text) end
+            if import then
+                self.uuid = defaultSet()
+                for _, set in ipairs(import.name and ns.GetGlobalProfileList() or {}) do
+                    if set.name == import.name then self.uuid = set.uuid end
+                end
+                if import.name and ns.GetGlobalProfile(self.uuid or "") and ns.GetGlobalProfile(self.uuid).name ~= import.name then self.uuid = NEW_SET end
+                self.setName:SetText(ns.Shorten(import.name or "My layouts", 50))
+            end
+            ns.RefreshUI()
+        end)
+
+        self.intoLabel = newText(content, "GameFontHighlightSmall", T.text)
+        self.intoLabel:SetText("Import into")
+        self.into = UI.Dropdown(content, {}, 170, 22, function(value)
+            self.uuid = value
+            ns.RefreshUI()
+        end)
+        self.setName = UI.Input(content, INNER_W - 80 - 170 - GAP)
+        self.setName:SetMaxBytes(51)
+        self.mode = UI.Segments(content, { { text = "Replace", value = "replace" }, { text = "Keep both", value = "both" } }, 170, 22, function(value) self.replace = value == "replace" end)
+        self.replace = true
+        self.mode:Select("replace")
+        self.modeLabel = newText(content, "GameFontHighlightSmall", T.text)
+        self.modeLabel:SetText("Same names")
+        self.go = UI.Button(content, "Import", 90, true)
+        self.go:SetScript("OnClick", function()
+            local uuid = self.uuid
+            if uuid == NEW_SET then
+                local reason
+                uuid, reason = ns.CreateGlobalProfile(self.setName:GetText():match("^%s*(.-)%s*$"))
+                if not uuid then return say(false, reason) end
+            end
+            local ok, message = ns.ApplyImport(import, uuid, self.replace)
+            say(ok, message)
+            if not ok then return end
+            imported = { uuid = uuid, entries = import.entries, message = message }
+            import, self.text = nil, ""
+            self.paste:SetText("")
+            self.paste:ClearFocus()
+            ns.RefreshUI()
+        end)
+        self.parts = { self.out, self.well, self.intoLabel, self.into, self.setName, self.mode, self.modeLabel, self.go }
+    end,
+    show = function(self)
+        for _, part in ipairs(self.parts) do part:Hide() end
+    end,
+    draw = function(self)
+        cursor = 0
+        self:show()
+        if shared then
+            openBox(("Share: %s"):format(shared.title))
+            noteRow("Press Ctrl+C to copy the text, then send it. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import reads only the first layout, this addon reads all."))
+            place(self.out, PAD, 2, 32)
+            if self.out.value ~= shared.text then
+                self.out:Fill(shared.text)
+                self.out:SetFocus()
+            end
+            closeBox()
+        end
+
+        openBox("Import a text")
+        noteRow("Paste the text here with Ctrl+V. Nothing is saved until you press Import.")
+        place(self.well, PAD, 2, 92)
+        if self.reason then
+            noteRow(self.reason).sub:SetTextColor(unpack(T.tick))
+        elseif imported then
+            local mine = {}
+            for _, entry in ipairs(imported.entries) do
+                if entry.class == ns.GetClassToken() then mine[#mine + 1] = entry end
+            end
+            local row = noteRow(imported.message)
+            row.sub:SetWidth(INNER_W - 130)
+            local only = #mine == 1 and imported.uuid
+            local index, entry
+            if only then index, entry = ns.FindSetLayout(only, mine[1].class, mine[1].name, ns.EntryLayouts(mine[1])[1].tag) end
+            setButtons(row, { index and { text = "Load it", width = 76, click = function() run(ns.LoadLayout, only, entry.class or ns.GetClassToken(), entry) end }
+                or { text = "Show in Layouts", width = 110, click = function() ns.ShowPage("layouts") end } }, 0)
+            row:SetHeight(26)
+            box.height = box.height + 8
+        elseif import then
+            noteRow(describeImport()).sub:SetTextColor(unpack(T.text))
+            self.into:SetOptions(setOptions(true))
+            self.into:Select(self.uuid)
+            self.intoLabel:SetParent(box)
+            self.intoLabel:ClearAllPoints()
+            self.intoLabel:SetPoint("TOPLEFT", PAD, -(box.height + 7))
+            self.intoLabel:Show()
+            if self.uuid == NEW_SET then place(self.setName, PAD + 80 + 170 + GAP, 2) end
+            place(self.into, PAD + 80, 2, 30)
+
+            local conflicts = self.uuid ~= NEW_SET and ns.ImportConflicts(import, self.uuid) or {}
+            if #conflicts > 0 then
+                self.modeLabel:SetParent(box)
+                self.modeLabel:ClearAllPoints()
+                self.modeLabel:SetPoint("TOPLEFT", PAD, -(box.height + 7))
+                self.modeLabel:Show()
+                place(self.mode, PAD + 80, 2, 30)
+                noteRow("Already in this set: " .. table.concat(conflicts, ", ") .. ".")
+            end
+            place(self.go, PAD, 4, 32)
+        end
+        closeBox()
+        if not shared then
+            openBox("Share my layouts")
+            noteRow("Open Layouts and press Share next to a layout or a set. The text appears here, ready to copy.")
+            closeBox()
+        end
+    end,
+}
+
+---------------------------------------------------------------------------
+-- Settings page
+---------------------------------------------------------------------------
+
+local function checkbox(label, click)
+    local box = UI.Checkbox(content, 18)
+    box.text = newText(box, "GameFontHighlightSmall", T.text)
+    box.text:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    box.text:SetText(label)
+    box:SetHitRectInsets(0, -box.text:GetStringWidth() - 10, -2, -2)
+    box:SetScript("OnClick", function(self) click(self:GetChecked() and true or false) end)
+    return box
+end
+
+pages.settings = {
+    title = "Settings",
+    build = function(self)
+        self.sync = UI.Dropdown(content, {}, 220, 22, function(value)
+            ns.db.autoSyncProfile = value ~= "" and value or nil
+            ns.RefreshUI()
+        end)
+        self.muted = checkbox("Do not ask on this character", ns.SetAutoSyncMuted)
+        self.minimap = checkbox("Show the minimap button", function(on)
+            ns.db.settings.showMinimap = on
+            ns.UpdateMinimapIcon()
+        end)
+        self.link = readOnlyInput(content, 220)
+        self.parts = { self.sync, self.muted, self.minimap, self.link }
+    end,
+    show = function(self, on)
+        for _, part in ipairs(self.parts) do part:SetShown(on) end
+    end,
+    draw = function(self)
+        cursor = 0
+        openBox("One set on all my characters")
+        noteRow("Choose a set, and a character that does not have its layouts asks at login if it should load them.")
+        local options = { { text = "Off", value = "" } }
+        for _, option in ipairs(setOptions()) do options[#options + 1] = option end
+        for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = preset.name, value = preset.uuid } end
+        self.sync:SetOptions(options)
+        self.sync:Select(ns.db.autoSyncProfile or "")
+        place(self.sync, PAD, 4, 34)
+        place(self.muted, PAD, 2, 26)
+        self.muted:SetEnabled(ns.db.autoSyncProfile ~= nil)
+        self.muted.text:SetTextColor(unpack(ns.db.autoSyncProfile and T.text or T.muted))
+        self.muted:SetChecked(ns.IsAutoSyncMuted())
+        closeBox()
+
+        openBox("Window")
+        place(self.minimap, PAD, 4, 28)
+        self.minimap:SetChecked(ns.db.settings.showMinimap)
+        closeBox()
+
+        openBox("About")
+        local preset = ns.presets[ns.presetOrder[1]]
+        noteRow(("The ready-made layouts are by %s. The website, press Ctrl+C to copy:"):format(preset.author))
+        self.link:Fill(preset.url)
+        place(self.link, PAD, 2, 32)
+        noteRow("|cFF4C8FD9Made|r |cFFFFD700in Ukraine|r")
+        closeBox()
+    end,
+}
+
+---------------------------------------------------------------------------
+-- Window
+---------------------------------------------------------------------------
+
+local ORDER = { "layouts", "share", "settings" }
+
+local function draw()
+    dirty = false
+    UI.CloseDropdown(content)
+    boxCount, rowCount = 0, 0
+    pages[page]:draw()
+    for i = boxCount + 1, #boxes do boxes[i]:Hide() end
+    for i = rowCount + 1, #rows do rows[i]:Hide() end
+    content:SetHeight(math.max(cursor, 1))
+    local label = ns.HOT_LOAD and ns.CanUndo()
+    frame.undo:SetShown(label ~= nil and label ~= false)
+end
+
+local function savePosition()
+    frame:StopMovingOrSizing()
+    local point, _, relative, x, y = frame:GetPoint()
+    ns.db.settings.windowPoint = { point, relative, x, y }
+end
+
+local function build()
+    shownClass = ns.GetClassToken()
+    frame = CreateFrame("Frame", "CooldownManagerProfilesFrame", UIParent, "BackdropTemplate")
+    frame:Hide()
+    frame:SetSize(WIDTH, HEIGHT)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetToplevel(true)
+    frame:SetClampedToScreen(true)
+    frame:SetBackdrop(UI.FLAT)
+    frame:SetBackdropColor(unpack(T.bg))
+    frame:SetBackdropBorderColor(unpack(T.border))
+    local point = ns.db.settings.windowPoint
+    if point then frame:SetPoint(point[1], UIParent, point[2], point[3], point[4]) else frame:SetPoint("CENTER") end
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", savePosition)
+    tinsert(UISpecialFrames, "CooldownManagerProfilesFrame")
+
+    local title = newText(frame, "GameFontNormal", T.title)
+    title:SetPoint("TOPLEFT", PAD, -9)
+    title:SetText("Cooldown Manager Profiles")
+    local close = UI.Button(frame, "X", 22)
+    close:SetPoint("TOPRIGHT", -4, -4)
+    close:SetScript("OnClick", function() frame:Hide() end)
+
+    local function line(...)
+        local texture = frame:CreateTexture(nil, "ARTWORK")
+        texture:SetColorTexture(unpack(T.border))
+        for _, anchor in ipairs({ ... }) do texture:SetPoint(unpack(anchor)) end
+        return texture
+    end
+    line({ "TOPLEFT", 1, -TITLE_H }, { "TOPRIGHT", -1, -TITLE_H }):SetHeight(1)
+    line({ "BOTTOMLEFT", 1, FOOTER_H }, { "BOTTOMRIGHT", -1, FOOTER_H }):SetHeight(1)
+    line({ "TOPLEFT", MENU_W, -TITLE_H }, { "BOTTOMLEFT", MENU_W, FOOTER_H }):SetWidth(1)
+
+    for i, key in ipairs(ORDER) do
+        local entry = UI.NavEntry(frame, pages[key].title, MENU_W - 1, 26)
+        entry:SetPoint("TOPLEFT", 1, -(TITLE_H + 8 + (i - 1) * 26))
+        entry:SetScript("OnClick", function() ns.ShowPage(key) end)
+        pages[key].nav = entry
     end
 
-    mainFrame.tmplContent:SetHeight(math.max(1, math.abs(yOff)))
+    frame.undo = UI.Button(frame, "Undo", 60)
+    frame.undo:SetPoint("BOTTOMRIGHT", -PAD, 6)
+    frame.undo:SetScript("OnClick", function() run(ns.Undo) end)
+    frame.message = newText(frame, "GameFontHighlightSmall", T.text)
+    frame.message:SetPoint("LEFT", frame, "BOTTOMLEFT", PAD, FOOTER_H / 2)
+    frame.message:SetPoint("RIGHT", frame.undo, "LEFT", -GAP, 0)
+    frame.message:SetMaxLines(2)
+
+    scroll = UI.ScrollFrame(frame)
+    scroll:SetPoint("TOPLEFT", MENU_W + PAD, -(TITLE_H + GAP))
+    scroll:SetPoint("BOTTOMRIGHT", -GUTTER - 6, FOOTER_H + GAP)
+    content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(CONTENT_W, 1)
+    scroll:SetScrollChild(content)
+
+    buildDialog()
+    for _, key in ipairs(ORDER) do
+        pages[key]:build()
+        pages[key]:show(false)
+    end
+    frame:SetScript("OnUpdate", function() if dirty then draw() end end)
+    frame:SetScript("OnShow", function() ns.RefreshUI() end)
+    frame:SetScript("OnHide", function()
+        closeDialog()
+        frame.message:SetText("")
+    end)
 end
 
----------------------------------------------------------------------------
--- Refresh All
----------------------------------------------------------------------------
-
-RefreshAll = function()
-    if not mainFrame or not mainFrame:IsShown() then return end
-    RefreshProfileSection()
-    RefreshProfileContents()
-    RefreshBlizzardSection()
-    RefreshTemplateSection()
-    if mainFrame.RefreshAutoSyncDropdown then mainFrame.RefreshAutoSyncDropdown() end
-    if mainFrame.RefreshMuteCheck then mainFrame.RefreshMuteCheck() end
+function ns.ShowPage(key)
+    if not ns.charKey then return ns.Print("The character is not loaded yet. Try again in a moment.") end
+    if not frame then build() end
+    if key ~= page then
+        pages[page]:show(false)
+        scroll:SetVerticalScroll(0)
+    end
+    page = key
+    for _, other in ipairs(ORDER) do UI.PaintNav(pages[other].nav, other == key and "selected" or "normal") end
+    pages[key]:show(true)
+    frame:Show()
+    draw()
 end
-
----------------------------------------------------------------------------
--- Public API
----------------------------------------------------------------------------
 
 function ns.ToggleUI()
-    local frame = CreateMainFrame()
-    if frame:IsShown() then
-        frame:Hide()
-    else
-        -- Auto-select the active global profile if none selected, fallback to first preset
-        if not selectedProfileUUID then
-            selectedProfileUUID = ns.GetActiveGlobalProfileUUID()
-            if not selectedProfileUUID then
-                local presets = ns.GetPresetProfileList()
-                if #presets > 0 then
-                    selectedProfileUUID = presets[1].uuid
-                end
-            end
-        end
-        frame:Show()
-        RefreshAll()
-    end
+    if frame and frame:IsShown() then return frame:Hide() end
+    ns.ShowPage(page)
 end
 
 function ns.RefreshUI()
-    RefreshAll()
-end
-
---- Lightweight refresh for just the Auto-Sync dropdown + Mute checkbox -- e.g. after the
---- prompt's "Don't ask again" mutes from outside the (already open) main window.
-function ns.RefreshAutoSyncUI()
-    if not mainFrame then return end
-    if mainFrame.RefreshAutoSyncDropdown then mainFrame.RefreshAutoSyncDropdown() end
-    if mainFrame.RefreshMuteCheck then mainFrame.RefreshMuteCheck() end
-end
-
----------------------------------------------------------------------------
--- Export String Window
----------------------------------------------------------------------------
-
-local exportStringFrame
-
-function ns.ShowExportStringWindow(str, title)
-    if not exportStringFrame then
-        exportStringFrame = CreateBackdropFrame("CooldownManagerProfilesExportFrame", UIParent, 460, 300)
-        exportStringFrame:SetPoint("CENTER", 220, 0)
-        exportStringFrame:SetMovable(true)
-        exportStringFrame:EnableMouse(true)
-        exportStringFrame:SetClampedToScreen(true)
-        exportStringFrame:RegisterForDrag("LeftButton")
-        exportStringFrame:SetScript("OnDragStart", exportStringFrame.StartMoving)
-        exportStringFrame:SetScript("OnDragStop", exportStringFrame.StopMovingOrSizing)
-        exportStringFrame:SetFrameStrata("FULLSCREEN_DIALOG")
-        exportStringFrame:Hide()
-
-        table.insert(UISpecialFrames, "CooldownManagerProfilesExportFrame")
-
-        exportStringFrame.titleText = exportStringFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-        exportStringFrame.titleText:SetPoint("TOP", 0, -14)
-
-        local closeBtn = CreateFrame("Button", nil, exportStringFrame, "UIPanelCloseButton")
-        closeBtn:SetPoint("TOPRIGHT", -4, -4)
-
-        local scrollFrame = CreateFrame("ScrollFrame", nil, exportStringFrame, "UIPanelScrollFrameTemplate")
-        scrollFrame:SetPoint("TOPLEFT", PADDING + 4, -40)
-        scrollFrame:SetSize(420, 200)
-
-        local editBox = CreateFrame("EditBox", nil, scrollFrame)
-        editBox:SetMultiLine(true)
-        editBox:SetAutoFocus(false)
-        editBox:SetFontObject("ChatFontNormal")
-        editBox:SetWidth(400)
-        editBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-        scrollFrame:SetScrollChild(editBox)
-        exportStringFrame.editBox = editBox
-
-        local selectBtn = CreateBtn(exportStringFrame, "Select All", 100, 26)
-        selectBtn:SetPoint("BOTTOM", 0, PADDING + 4)
-        selectBtn:SetScript("OnClick", function()
-            editBox:SetFocus()
-            editBox:HighlightText()
-        end)
-
-        exportStringFrame.lenText = exportStringFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        exportStringFrame.lenText:SetPoint("BOTTOMLEFT", PADDING + 4, PADDING + 8)
-    end
-
-    exportStringFrame.titleText:SetText(COLOR_TITLE .. "Export|r")
-    exportStringFrame.editBox:SetText(str or "")
-    exportStringFrame.lenText:SetText(COLOR_DIM .. string.len(str or "") .. " chars|r")
-    exportStringFrame:Show()
-    exportStringFrame:Raise()
-
-    C_Timer.After(0.05, function()
-        exportStringFrame.editBox:SetFocus()
-        exportStringFrame.editBox:HighlightText()
-    end)
-end
-
----------------------------------------------------------------------------
--- Export Window
----------------------------------------------------------------------------
-
-function ns.ShowExportWindow()
-    local lm = ns.GetLayoutManager()
-    if lm then
-        local activeID = lm:GetActiveLayoutID()
-        if activeID and activeID ~= 0 then
-            local str, err = ns.ExportBlizzardLayout(activeID)
-            if str then
-                ns.ShowExportStringWindow(str, "Active Layout")
-                return
-            end
-        end
-    end
-    ns.Print("No active layout to export. Use the UI buttons to export specific layouts.")
-end
-
----------------------------------------------------------------------------
--- Import Window
----------------------------------------------------------------------------
-
-local importFrame
-
-local function GenerateCDMImportName(classToken, specName)
-    local parts = {}
-    local profileUUID = selectedProfileUUID
-        or (ns.GetActiveGlobalProfileUUID and ns.GetActiveGlobalProfileUUID())
-    if profileUUID and ns.db.globalProfiles[profileUUID] then
-        local profileName = ns.db.globalProfiles[profileUUID].name
-        if profileName and profileName ~= "" then
-            parts[#parts + 1] = profileName
-        end
-    end
-    local classDisplay = CLASS_DISPLAY[classToken] or classToken or "Unknown"
-    local classPart = specName and (classDisplay .. " " .. specName) or classDisplay
-    parts[#parts + 1] = classPart
-    return table.concat(parts, " - ")
-end
-
-function ns.ShowImportWindow()
-    if not importFrame then
-        importFrame = CreateBackdropFrame("CooldownManagerProfilesImportFrame", UIParent, 480, 452)
-        importFrame:SetPoint("CENTER", -220, 0)
-        importFrame:SetMovable(true)
-        importFrame:EnableMouse(true)
-        importFrame:SetClampedToScreen(true)
-        importFrame:RegisterForDrag("LeftButton")
-        importFrame:SetScript("OnDragStart", importFrame.StartMoving)
-        importFrame:SetScript("OnDragStop", importFrame.StopMovingOrSizing)
-        importFrame:SetFrameStrata("FULLSCREEN_DIALOG")
-        importFrame:Hide()
-
-        table.insert(UISpecialFrames, "CooldownManagerProfilesImportFrame")
-
-        local title = importFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-        title:SetPoint("TOP", 0, -14)
-        title:SetText(COLOR_TITLE .. "Import|r")
-
-        local closeBtn = CreateFrame("Button", nil, importFrame, "UIPanelCloseButton")
-        closeBtn:SetPoint("TOPRIGHT", -4, -4)
-
-        local instr = importFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        instr:SetPoint("TOPLEFT", PADDING + 4, -38)
-        instr:SetPoint("TOPRIGHT", -(PADDING + 4), -38)
-        instr:SetJustifyH("LEFT")
-        instr:SetWordWrap(true)
-        instr:SetText("Paste a CDM string, template export, or profile export:")
-
-        local nameLabel = importFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        nameLabel:SetPoint("TOPLEFT", PADDING + 4, -62)
-        nameLabel:SetText("Name:")
-
-        local autoNameText = importFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        autoNameText:SetPoint("TOPLEFT", PADDING + 44, -62)
-        autoNameText:SetPoint("RIGHT", -(PADDING + 84), 0)
-        autoNameText:SetJustifyH("LEFT")
-        autoNameText:SetWordWrap(false)
-        importFrame.autoNameText = autoNameText
-
-        local nameBox = CreateFrame("EditBox", nil, importFrame, "InputBoxTemplate")
-        nameBox:SetSize(280, 22)
-        nameBox:SetPoint("TOPLEFT", PADDING + 44, -59)
-        nameBox:SetAutoFocus(false)
-        nameBox:Hide()
-        importFrame.nameBox = nameBox
-
-        local customCB = CreateFrame("CheckButton", nil, importFrame, "UICheckButtonTemplate")
-        customCB:SetSize(24, 24)
-        customCB:SetPoint("TOPRIGHT", -(PADDING + 4), -58)
-        customCB.text = customCB:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        customCB.text:SetPoint("RIGHT", customCB, "LEFT", -2, 0)
-        customCB.text:SetText("Custom")
-        customCB:SetScript("OnClick", function(self)
-            if self:GetChecked() then
-                autoNameText:Hide()
-                nameBox:SetText(autoNameText:GetText())
-                nameBox:Show()
-                nameBox:SetFocus()
-            else
-                nameBox:Hide()
-                nameBox:ClearFocus()
-                autoNameText:Show()
-            end
-        end)
-        importFrame.customCB = customCB
-
-        local classDropdown = CreateCustomDropdown(importFrame, "Class (CDM):")
-        classDropdown:SetPoint("TOPLEFT", PADDING + 4, -86)
-        classDropdown:SetPoint("TOPRIGHT", -(PADDING + 4), -86)
-        classDropdown:SetItems(BuildClassItems())
-        classDropdown:SetSelected(ns.GetClassToken())
-        importFrame.classDropdown = classDropdown
-
-        local specDropdown = CreateCustomDropdown(importFrame, "Spec (CDM):")
-        specDropdown:SetPoint("TOPLEFT", PADDING + 4, -110)
-        specDropdown:SetPoint("TOPRIGHT", -(PADDING + 4), -110)
-        specDropdown:SetItems(BuildSpecItems(ns.GetClassToken()))
-        specDropdown:SetSelected(nil)
-        importFrame.specDropdown = specDropdown
-
-        -- Profile dropdown for classLayouts scope
-        local profileDropdown = CreateCustomDropdown(importFrame, "Target profile:")
-        profileDropdown:SetPoint("TOPLEFT", PADDING + 4, -86)
-        profileDropdown:SetPoint("TOPRIGHT", -(PADDING + 4), -86)
-        profileDropdown:Hide()
-        importFrame.profileDropdown = profileDropdown
-
-        importFrame.RefreshProfileDropdown = function()
-            local profiles = ns.GetGlobalProfileList()
-            local items = {}
-            for _, p in ipairs(profiles) do
-                items[#items + 1] = { text = p.name, value = p.uuid }
-            end
-            profileDropdown:SetItems(items)
-            local defaultUUID = selectedProfileUUID or ns.GetActiveGlobalProfileUUID()
-            profileDropdown:SetSelected(defaultUUID)
-        end
-
-        importFrame.UpdateAutoName = function()
-            local cls = classDropdown:GetSelected() or ns.GetClassToken()
-            local spec = specDropdown:GetSelected()
-            autoNameText:SetText(GenerateCDMImportName(cls, spec))
-        end
-
-        classDropdown.onChanged = function(classToken)
-            specDropdown:SetItems(BuildSpecItems(classToken))
-            specDropdown:SetSelected(nil)
-            importFrame.UpdateAutoName()
-        end
-
-        specDropdown.onChanged = function()
-            importFrame.UpdateAutoName()
-        end
-
-        local scrollFrame = CreateFrame("ScrollFrame", nil, importFrame, "UIPanelScrollFrameTemplate")
-        scrollFrame:SetPoint("TOPLEFT", PADDING + 4, -134)
-        scrollFrame:SetSize(440, 210)
-
-        local editBox = CreateFrame("EditBox", nil, scrollFrame)
-        editBox:SetMultiLine(true)
-        editBox:SetAutoFocus(false)
-        editBox:SetFontObject("ChatFontNormal")
-        editBox:SetWidth(420)
-        editBox:SetHeight(210)
-        editBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-        scrollFrame:SetScrollChild(editBox)
-        importFrame.editBox = editBox
-
-        -- Click anywhere in scroll area → focus editBox
-        scrollFrame:EnableMouse(true)
-        scrollFrame:SetScript("OnMouseDown", function()
-            editBox:SetFocus()
-        end)
-
-        local statusText = importFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        statusText:SetPoint("BOTTOMLEFT", PADDING + 4, PADDING + 56)
-        statusText:SetPoint("BOTTOMRIGHT", -PADDING - 4, PADDING + 36)
-        statusText:SetJustifyH("LEFT")
-        statusText:SetWordWrap(true)
-        importFrame.statusText = statusText
-
-        editBox:SetScript("OnTextChanged", function(self, userInput)
-            if not userInput then return end
-            local text = self:GetText()
-            if not text or text:match("^%s*$") then
-                importFrame.statusText:SetText(COLOR_DIM .. "Waiting for input...|r")
-                importFrame.decoded = nil
-                importFrame.scope = nil
-                importFrame.classDropdown:Hide()
-                importFrame.specDropdown:Hide()
-                importFrame.profileDropdown:Hide()
-                return
-            end
-
-            local decoded, scope, err = ns.ImportString(text)
-            if decoded then
-                importFrame.decoded = decoded
-                importFrame.scope = scope
-
-                -- Toggle dropdowns based on scope
-                if scope == "classLayouts" then
-                    importFrame.classDropdown:Hide()
-                    importFrame.specDropdown:Hide()
-                    importFrame.profileDropdown:Show()
-                    importFrame.RefreshProfileDropdown()
-                elseif scope == "cdm" then
-                    importFrame.classDropdown:Show()
-                    importFrame.specDropdown:Show()
-                    importFrame.profileDropdown:Hide()
-                else
-                    importFrame.classDropdown:Hide()
-                    importFrame.specDropdown:Hide()
-                    importFrame.profileDropdown:Hide()
-                end
-
-                if scope == "cdm" then
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: CDM layout string|r")
-                elseif scope == "globalProfile" then
-                    local lCount = 0
-                    if decoded.layouts then
-                        for _, cl in pairs(decoded.layouts) do lCount = lCount + #cl end
-                    end
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: Global profile '" .. (decoded.name or "?") .. "' (" .. lCount .. " layouts)|r")
-                elseif scope == "classLayouts" then
-                    local lCount = decoded.layouts and #decoded.layouts or 0
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: Class layouts for " .. (decoded.class or "?") .. " (" .. lCount .. ")|r")
-                elseif scope == "singleLayout" then
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: Single layout '" .. (decoded.name or "?") .. "' (" .. (decoded.class or "?") .. ")|r")
-                elseif scope == "template" then
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: Template '" .. (decoded.name or "?") .. "' (" .. (decoded.class or "?") .. ")|r")
-                else
-                    importFrame.statusText:SetText(COLOR_GREEN .. "Detected: " .. tostring(scope) .. "|r")
-                end
-            else
-                importFrame.decoded = nil
-                importFrame.scope = nil
-                importFrame.classDropdown:Hide()
-                importFrame.specDropdown:Hide()
-                importFrame.profileDropdown:Hide()
-                importFrame.statusText:SetText(COLOR_RED .. (err or "Invalid string.") .. "|r")
-            end
-        end)
-
-        local importBtn = CreateBtn(importFrame, "Import", 120, 28)
-        importBtn:SetPoint("BOTTOMRIGHT", -PADDING - 4, PADDING + 4)
-        importBtn:SetScript("OnClick", function()
-            if not importFrame.decoded or not importFrame.scope then
-                ns.Print("Paste a valid string first.")
-                return
-            end
-
-            local scope = importFrame.scope
-            if scope == "cdm" then
-                local name
-                if importFrame.customCB:GetChecked() then
-                    name = importFrame.nameBox:GetText()
-                    if name then name = name:match("^%s*(.-)%s*$") end
-                    if not name or name == "" then name = "Imported" end
-                else
-                    name = importFrame.autoNameText:GetText()
-                    if not name or name == "" then name = "Imported" end
-                end
-
-                -- For CDM strings, import as template into library
-                local class = importFrame.classDropdown:GetSelected() or ns.GetClassToken()
-                local spec = importFrame.specDropdown:GetSelected()
-                local uuid, errMsg = ns.AddTemplate(name, class, spec, importFrame.decoded.data)
-                if uuid then
-                    local specStr = spec and (" / " .. spec) or ""
-                    ns.Print(COLOR_GREEN .. "Imported template: " .. name .. " (" .. class .. specStr .. ")|r")
-                    importFrame:Hide()
-                    ns.RefreshUI()
-                else
-                    ns.Print("|cFFFF0000Error:|r " .. (errMsg or "unknown"))
-                end
-            elseif scope == "globalProfile" then
-                local existingUUID = ns.FindGlobalProfileByName(importFrame.decoded.name)
-                if existingUUID then
-                    local dialog = StaticPopup_Show("CMP_IMPORT_PROFILE_CONFLICT", importFrame.decoded.name)
-                    if dialog then
-                        dialog.data = { decoded = importFrame.decoded, existingUUID = existingUUID }
-                    end
-                else
-                    local ok, msg = ns.ApplyImport(importFrame.decoded, scope)
-                    if ok then
-                        ns.Print(COLOR_GREEN .. msg .. "|r")
-                    else
-                        ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-                    end
-                end
-                importFrame:Hide()
-                ns.RefreshUI()
-
-            elseif scope == "classLayouts" then
-                local classToken = importFrame.decoded.class
-                local targetUUID = importFrame.profileDropdown:GetSelected()
-                if not targetUUID then
-                    -- No profile selected in dropdown — create one, then import directly
-                    local ok, msg = ns.ApplyImport(importFrame.decoded, scope)
-                    if ok then
-                        ns.Print(COLOR_GREEN .. msg .. "|r")
-                    else
-                        ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-                    end
-                else
-                    local conflicts = ns.FindConflictingLayerNames(targetUUID, classToken, importFrame.decoded.layouts)
-                    if #conflicts > 0 then
-                        local conflictStr = table.concat(conflicts, ", ")
-                        local dialog = StaticPopup_Show("CMP_IMPORT_LAYERS_CONFLICT", conflictStr)
-                        if dialog then
-                            dialog.data = { decoded = importFrame.decoded, profileUUID = targetUUID }
-                        end
-                    else
-                        local ok, msg = ns.ApplyImport(importFrame.decoded, scope, targetUUID)
-                        if ok then
-                            ns.Print(COLOR_GREEN .. msg .. "|r")
-                        else
-                            ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-                        end
-                    end
-                end
-                importFrame:Hide()
-                ns.RefreshUI()
-
-            else
-                local ok, msg = ns.ApplyImport(importFrame.decoded, scope)
-                if ok then
-                    ns.Print(COLOR_GREEN .. msg .. "|r")
-                    importFrame:Hide()
-                    ns.RefreshUI()
-                else
-                    ns.Print("|cFFFF0000Error:|r " .. (msg or "unknown"))
-                end
-            end
-
-            importFrame.decoded = nil
-            importFrame.scope = nil
-        end)
-
-        local cancelBtn = CreateBtn(importFrame, "Cancel", 80, 28)
-        cancelBtn:SetPoint("RIGHT", importBtn, "LEFT", -6, 0)
-        cancelBtn:SetScript("OnClick", function()
-            importFrame:Hide()
-        end)
-
-        -- Paste button: hidden editbox captures Ctrl+V, then transfers to main editbox
-        local pasteBox = CreateFrame("EditBox", nil, importFrame)
-        pasteBox:SetSize(1, 1)
-        pasteBox:SetPoint("TOPLEFT", 0, 0)
-        pasteBox:SetAutoFocus(false)
-        pasteBox:SetMultiLine(true)
-        pasteBox:SetMaxLetters(0)
-        pasteBox:SetFontObject("ChatFontNormal")
-        pasteBox:SetAlpha(0)
-        pasteBox:EnableMouse(false)
-        pasteBox:SetScript("OnTextChanged", function(self, userInput)
-            if not userInput then return end
-            local text = self:GetText()
-            if text and text ~= "" then
-                editBox:SetText(text)
-                self:SetText("")
-                self:ClearFocus()
-                editBox:SetFocus()
-            end
-        end)
-        pasteBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-
-        local pasteBtn = CreateBtn(importFrame, "Paste", 70, 28)
-        pasteBtn:SetPoint("BOTTOMLEFT", PADDING + 4, PADDING + 4)
-        pasteBtn:SetScript("OnClick", function()
-            pasteBox:SetText("")
-            pasteBox:SetFocus()
-        end)
-        pasteBtn:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText("Paste from Clipboard")
-            GameTooltip:AddLine("Click, then press Ctrl+V to paste.", 1, 1, 1, true)
-            GameTooltip:Show()
-        end)
-        pasteBtn:SetScript("OnLeave", GameTooltip_Hide)
-    end
-
-    importFrame.editBox:SetText("")
-    importFrame.customCB:SetChecked(false)
-    importFrame.nameBox:Hide()
-    importFrame.nameBox:SetText("")
-    importFrame.autoNameText:Show()
-    importFrame.classDropdown:SetSelected(ns.GetClassToken())
-    importFrame.specDropdown:SetItems(BuildSpecItems(ns.GetClassToken()))
-    importFrame.specDropdown:SetSelected(nil)
-    importFrame.UpdateAutoName()
-    importFrame.statusText:SetText(COLOR_DIM .. "Waiting for input...|r")
-    importFrame.decoded = nil
-    importFrame.scope = nil
-    importFrame:Show()
-    importFrame:Raise()
-
-    C_Timer.After(0.05, function()
-        importFrame.editBox:SetFocus()
-    end)
-end
-
----------------------------------------------------------------------------
--- Edit Template Window
----------------------------------------------------------------------------
-
-local editTmplFrame
-
-function ns.ShowEditTemplateWindow(uuid)
-    local tmpl = ns.GetTemplateByUUID(uuid)
-    if not tmpl then
-        ns.Print("|cFFFF0000Template not found.|r")
-        return
-    end
-
-    if not editTmplFrame then
-        editTmplFrame = CreateBackdropFrame("CooldownManagerProfilesEditTmplFrame", UIParent, 480, 420)
-        editTmplFrame:SetPoint("CENTER", 220, 0)
-        editTmplFrame:SetMovable(true)
-        editTmplFrame:EnableMouse(true)
-        editTmplFrame:SetClampedToScreen(true)
-        editTmplFrame:RegisterForDrag("LeftButton")
-        editTmplFrame:SetScript("OnDragStart", editTmplFrame.StartMoving)
-        editTmplFrame:SetScript("OnDragStop", editTmplFrame.StopMovingOrSizing)
-        editTmplFrame:SetFrameStrata("FULLSCREEN_DIALOG")
-        editTmplFrame:Hide()
-
-        table.insert(UISpecialFrames, "CooldownManagerProfilesEditTmplFrame")
-
-        local title = editTmplFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-        title:SetPoint("TOP", 0, -14)
-        title:SetText(COLOR_TITLE .. "Edit Template|r")
-
-        local closeBtn = CreateFrame("Button", nil, editTmplFrame, "UIPanelCloseButton")
-        closeBtn:SetPoint("TOPRIGHT", -4, -4)
-
-        -- Name
-        local nameLabel = editTmplFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        nameLabel:SetPoint("TOPLEFT", PADDING + 4, -42)
-        nameLabel:SetText("Name:")
-
-        local autoNameText = editTmplFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        autoNameText:SetPoint("TOPLEFT", PADDING + 44, -42)
-        autoNameText:SetPoint("RIGHT", -(PADDING + 84), 0)
-        autoNameText:SetJustifyH("LEFT")
-        autoNameText:SetWordWrap(false)
-        editTmplFrame.autoNameText = autoNameText
-
-        local nameBox = CreateFrame("EditBox", nil, editTmplFrame, "InputBoxTemplate")
-        nameBox:SetSize(280, 22)
-        nameBox:SetPoint("TOPLEFT", PADDING + 44, -39)
-        nameBox:SetAutoFocus(false)
-        nameBox:SetMaxLetters(50)
-        nameBox:Hide()
-        editTmplFrame.nameBox = nameBox
-
-        local customCB = CreateFrame("CheckButton", nil, editTmplFrame, "UICheckButtonTemplate")
-        customCB:SetSize(24, 24)
-        customCB:SetPoint("TOPRIGHT", -(PADDING + 4), -38)
-        customCB.text = customCB:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        customCB.text:SetPoint("RIGHT", customCB, "LEFT", -2, 0)
-        customCB.text:SetText("Custom")
-        customCB:SetScript("OnClick", function(self)
-            if self:GetChecked() then
-                autoNameText:Hide()
-                nameBox:SetText(autoNameText:GetText())
-                nameBox:Show()
-                nameBox:SetFocus()
-            else
-                nameBox:Hide()
-                nameBox:ClearFocus()
-                autoNameText:Show()
-            end
-        end)
-        editTmplFrame.customCB = customCB
-
-        -- Class
-        local classDropdown = CreateCustomDropdown(editTmplFrame, "Class:")
-        classDropdown:SetPoint("TOPLEFT", PADDING + 4, -66)
-        classDropdown:SetPoint("TOPRIGHT", -(PADDING + 4), -66)
-        classDropdown:SetItems(BuildClassItems())
-        editTmplFrame.classDropdown = classDropdown
-
-        -- Spec
-        local specDropdown = CreateCustomDropdown(editTmplFrame, "Spec:")
-        specDropdown:SetPoint("TOPLEFT", PADDING + 4, -90)
-        specDropdown:SetPoint("TOPRIGHT", -(PADDING + 4), -90)
-        editTmplFrame.specDropdown = specDropdown
-
-        editTmplFrame.UpdateAutoName = function()
-            local cls = classDropdown:GetSelected() or "UNKNOWN"
-            local spec = specDropdown:GetSelected()
-            autoNameText:SetText(GenerateCDMImportName(cls, spec))
-        end
-
-        classDropdown.onChanged = function(classToken)
-            specDropdown:SetItems(BuildSpecItems(classToken))
-            specDropdown:SetSelected(nil)
-            editTmplFrame.UpdateAutoName()
-        end
-
-        specDropdown.onChanged = function()
-            editTmplFrame.UpdateAutoName()
-        end
-
-        -- Data label
-        local dataLabel = editTmplFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        dataLabel:SetPoint("TOPLEFT", PADDING + 4, -116)
-        dataLabel:SetText("Layout data:")
-
-        -- Data text area
-        local scrollFrame = CreateFrame("ScrollFrame", nil, editTmplFrame, "UIPanelScrollFrameTemplate")
-        scrollFrame:SetPoint("TOPLEFT", PADDING + 4, -132)
-        scrollFrame:SetSize(440, 190)
-
-        local dataBox = CreateFrame("EditBox", nil, scrollFrame)
-        dataBox:SetMultiLine(true)
-        dataBox:SetAutoFocus(false)
-        dataBox:SetFontObject("ChatFontNormal")
-        dataBox:SetWidth(420)
-        dataBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-        scrollFrame:SetScrollChild(dataBox)
-        editTmplFrame.dataBox = dataBox
-
-        -- Save button
-        local saveBtn = CreateBtn(editTmplFrame, "Save", 120, 28)
-        saveBtn:SetPoint("BOTTOMRIGHT", -PADDING - 4, PADDING + 4)
-        saveBtn:SetScript("OnClick", function()
-            local curUUID = editTmplFrame.editingUUID
-            if not curUUID then return end
-
-            local name
-            if editTmplFrame.customCB:GetChecked() then
-                name = (editTmplFrame.nameBox:GetText() or ""):match("^%s*(.-)%s*$")
-            else
-                name = (editTmplFrame.autoNameText:GetText() or ""):match("^%s*(.-)%s*$")
-            end
-            if not name or name == "" then
-                ns.Print("|cFFFF0000Name cannot be empty.|r")
-                return
-            end
-
-            local class = editTmplFrame.classDropdown:GetSelected()
-            local spec = editTmplFrame.specDropdown:GetSelected()
-            local data = editTmplFrame.dataBox:GetText()
-            if not data or data:match("^%s*$") then
-                ns.Print("|cFFFF0000Layout data cannot be empty.|r")
-                return
-            end
-
-            local ok, err = ns.UpdateTemplate(curUUID, name, class, spec, data)
-            if ok then
-                ns.Print(COLOR_GREEN .. "Template updated: " .. name .. "|r")
-                editTmplFrame:Hide()
-            else
-                ns.Print("|cFFFF0000Error:|r " .. (err or "unknown"))
-            end
-        end)
-
-        -- Cancel button
-        local cancelBtn = CreateBtn(editTmplFrame, "Cancel", 80, 28)
-        cancelBtn:SetPoint("BOTTOMLEFT", PADDING + 4, PADDING + 4)
-        cancelBtn:SetScript("OnClick", function() editTmplFrame:Hide() end)
-    end
-
-    -- Populate fields from template
-    editTmplFrame.editingUUID = uuid
-    editTmplFrame.classDropdown:SetItems(BuildClassItems())
-    editTmplFrame.classDropdown:SetSelected(tmpl.class)
-    editTmplFrame.specDropdown:SetItems(BuildSpecItems(tmpl.class))
-    editTmplFrame.specDropdown:SetSelected(tmpl.spec)
-    editTmplFrame.customCB:SetChecked(false)
-    editTmplFrame.nameBox:Hide()
-    editTmplFrame.autoNameText:Show()
-    editTmplFrame.UpdateAutoName()
-    editTmplFrame.dataBox:SetText(tmpl.data or "")
-
-    editTmplFrame:Show()
-    editTmplFrame:Raise()
+    if frame and frame:IsShown() then dirty = true end
 end

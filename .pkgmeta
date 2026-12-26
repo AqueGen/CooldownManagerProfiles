@@ -12,7 +12,10 @@ ignore:
   - release-please-config.json
   - .release-please-manifest.json
   - CURSEFORGE.md
+  - DESIGN.md
   - .claude
   - .gitignore
   # The icon generator and its output belong to the store page, not to the game
   - tools
+  - tests
+  - .busted

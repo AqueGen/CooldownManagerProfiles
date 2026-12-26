@@ -1,8 +1,6 @@
 -- Copyright (c) 2026 AqueGen. All rights reserved. See LICENSE.
 local addonName, ns = ...
 
-ns.ADDON_NAME = "Cooldown Manager Profiles"
-ns.VERSION = "2.1.7"
 ns.PREFIX_COLOR = "|cFF00CCFF"
 ns.DB_VERSION = 4
 
@@ -11,7 +9,6 @@ ns.db = nil
 ns.charKey = nil
 ns.dataLoaded = false
 ns.layoutManager = nil
-ns.isInitialLogin = false
 ns.autoSyncCheckedThisSession = false
 
 -- Libraries
@@ -38,18 +35,6 @@ function ns.GetCharKey()
     return ns.charKey
 end
 
-function ns.GetSpecID()
-    local idx = GetSpecialization()
-    if not idx then return 0 end
-    return GetSpecializationInfo(idx) or 0
-end
-
-function ns.GetSpecName(id)
-    if not id or id == 0 then return "No Spec" end
-    local _, name = GetSpecializationInfoByID(id)
-    return name or ("Spec " .. id)
-end
-
 function ns.GetClassID()
     local _, _, id = UnitClass("player")
     return id or 0
@@ -67,6 +52,12 @@ function ns.GenerateUUID()
     return string.format("%x%x%x", time(), math.random(0, 0xFFFF), uuidCounter)
 end
 
+function ns.Shorten(text, bytes)
+    if #text <= bytes then return text end
+    while bytes > 0 and text:byte(bytes + 1) >= 128 and text:byte(bytes + 1) < 192 do bytes = bytes - 1 end
+    return text:sub(1, bytes)
+end
+
 -- Canonical class tokens for display and lookup
 ns.CLASS_TOKENS = {
     "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST",
@@ -75,10 +66,8 @@ ns.CLASS_TOKENS = {
 }
 
 ns.CLASS_TOKEN_SET = {}
-ns.CLASS_TOKENS_INDEX = {}
-for i, t in ipairs(ns.CLASS_TOKENS) do
+for _, t in ipairs(ns.CLASS_TOKENS) do
     ns.CLASS_TOKEN_SET[t] = true
-    ns.CLASS_TOKENS_INDEX[t] = i
 end
 
 function ns.EnsureCDMLoaded()
@@ -149,39 +138,6 @@ CooldownManagerProfilesDB = {
     settings = {},
 }
 ]]
-
---- Detect class token from a specTag string (e.g. "MageArcane" -> "MAGE")
-local SPEC_TAG_CLASS_MAP = {
-    warrior = "WARRIOR", paladin = "PALADIN", hunter = "HUNTER",
-    rogue = "ROGUE", priest = "PRIEST", deathknight = "DEATHKNIGHT",
-    shaman = "SHAMAN", mage = "MAGE", warlock = "WARLOCK",
-    monk = "MONK", druid = "DRUID", demonhunter = "DEMONHUNTER",
-    evoker = "EVOKER",
-}
-
-function ns.ClassTokenFromSpecTag(specTag)
-    if not specTag or specTag == "" then return nil end
-    local lower = tostring(specTag):lower()
-    for pattern, token in pairs(SPEC_TAG_CLASS_MAP) do
-        if lower:find(pattern) then return token end
-    end
-    return nil
-end
-
---- Extract spec portion from specTag (e.g. "MageArcane" -> "Arcane")
-function ns.SpecFromSpecTag(specTag)
-    if not specTag or specTag == "" then return nil end
-    local s = tostring(specTag)
-    for pattern in pairs(SPEC_TAG_CLASS_MAP) do
-        local pos = s:lower():find(pattern)
-        if pos then
-            local after = s:sub(pos + #pattern)
-            if after ~= "" then return after end
-            return nil
-        end
-    end
-    return nil
-end
 
 function ns.InitDB()
     -- Migrate from old CooldownMasterDB if it has data
@@ -263,9 +219,6 @@ ef:SetScript("OnEvent", function(self, event, ...)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
         local isInitialLogin = ...
-        if isInitialLogin then
-            ns.isInitialLogin = true
-        end
         if not ns.charKey then
             ns.charKey = ns.GetCharKey()
             if ns.charKey then
@@ -286,7 +239,7 @@ ef:SetScript("OnEvent", function(self, event, ...)
                 end
             end)
         end
-        -- If CDM data loaded before PEW, CheckAutoSync was skipped (isInitialLogin not set yet)
+        -- If CDM data loaded before PEW, CheckAutoSync was skipped (no character key yet)
         if isInitialLogin and ns.dataLoaded and ns.CheckAutoSync then
             ns.CheckAutoSync()
         end
@@ -304,18 +257,7 @@ ef:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if ns.pendingProfileLoad then
-            local name = ns.pendingProfileLoad
-            ns.pendingProfileLoad = nil
-            ns.Print("Combat ended. Loading profile: " .. name)
-            ns.LoadProfile(name)
-        end
-        if ns.pendingGlobalProfileLoad then
-            local uuid = ns.pendingGlobalProfileLoad
-            ns.pendingGlobalProfileLoad = nil
-            ns.Print("Combat ended. Loading global profile.")
-            ns.LoadGlobalProfile(uuid)
-        end
+        ns.RunPendingApply()
     end
 end)
 
@@ -358,55 +300,49 @@ end
 SLASH_COOLDOWNMANAGERPROFILES1 = "/cm"
 SLASH_COOLDOWNMANAGERPROFILES2 = "/cmp"
 
+local HELP = {
+    "/cm - open the window",
+    "/cm save <name> - copy all layouts of this character under a name",
+    "/cm load <name> - load such a copy, or a set with this name (replaces the layouts of this character)",
+    "/cm list - list copies, sets and the layouts in the game",
+    "/cm import, /cm export - open the Share page",
+    "/cm settings - open the Settings page",
+}
+
+local function loadByName(name)
+    if ns.charKey and ns.db.profiles[ns.charKey] and ns.db.profiles[ns.charKey][name] then return ns.LoadProfile(name) end
+    for _, set in ipairs(ns.GetGlobalProfileList()) do
+        if set.name == name then return ns.LoadGlobalProfile(set.uuid) end
+    end
+    return false, ("There is no copy or set named \"%s\"."):format(name)
+end
+
 SlashCmdList["COOLDOWNMANAGERPROFILES"] = function(msg)
-    msg = msg or ""
-    local cmd, arg = msg:match("^(%S+)%s*(.*)")
-    if not cmd then ns.ToggleUI(); return end
-    cmd = cmd:lower()
-    arg = arg and arg:match("^%s*(.-)%s*$") or ""
+    local cmd, arg = (msg or ""):match("^(%S+)%s*(.-)%s*$")
+    cmd = cmd and cmd:lower()
 
-    if cmd == "save" then
-        if arg == "" then ns.Print("Usage: /cm save <profile name>"); return end
-        local ok, err = ns.SaveProfile(arg, true)
-        ns.Print(ok and ("Profile saved: " .. arg) or ("|cFFFF0000Error:|r " .. err))
-
+    if not cmd then
+        ns.ToggleUI()
+    elseif (cmd == "save" or cmd == "load") and arg == "" then
+        ns.Print("Usage: /cm " .. cmd .. " <name>")
+    elseif cmd == "save" then
+        local ok, reason = ns.SaveProfile(arg, true)
+        ns.Print(ok and "Saved: " .. arg or reason)
     elseif cmd == "load" then
-        if arg == "" then ns.Print("Usage: /cm load <profile name>"); return end
-        local ok, err = ns.LoadProfile(arg)
-        ns.Print(ok and ("Profile loaded: " .. arg) or ("|cFFFF0000Error:|r " .. err))
-
+        local _, message = loadByName(arg)
+        if message then ns.Print(message) end
     elseif cmd == "list" then
         ns.PrintAll()
-
-    elseif cmd == "import" then
-        ns.ShowImportWindow()
-
-    elseif cmd == "export" then
-        ns.ShowExportWindow()
-
+    elseif cmd == "import" or cmd == "export" then
+        ns.ShowPage("share")
     elseif cmd == "settings" or cmd == "config" or cmd == "options" then
-        if ns.OpenSettings then ns.OpenSettings() end
-
+        ns.ShowPage("settings")
     elseif cmd == "debug" or cmd == "dbg" then
-        if arg == "sync" then
-            if ns.SimulateAutoSyncCheck then ns.SimulateAutoSyncCheck() end
-        elseif arg == "reset" then
-            if ns.ResetAppliedHashes then ns.ResetAppliedHashes() end
-        else
-            if ns.PrintAutoSyncDebug then ns.PrintAutoSyncDebug() end
-        end
-
-    elseif cmd == "help" then
-        ns.Print("Commands:")
-        print("  /cm              - Toggle UI")
-        print("  /cm save <name>  - Save current Blizzard state as profile")
-        print("  /cm load <name>  - Load a profile (replaces Blizzard layouts)")
-        print("  /cm list         - List all profiles")
-        print("  /cm import       - Open import window")
-        print("  /cm export       - Open export window")
-        print("  /cm settings     - Open addon settings (ESC panel)")
-        print("  /cm help         - Show this help")
+        if arg == "sync" then ns.SimulateAutoSyncCheck()
+        elseif arg == "reset" then ns.ResetAppliedHashes()
+        else ns.PrintAutoSyncDebug() end
     else
-        ns.Print("Unknown command. Type /cm help")
+        if cmd ~= "help" then ns.Print("Unknown command.") end
+        for _, line in ipairs(HELP) do print("  " .. line) end
     end
 end

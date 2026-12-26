@@ -12,12 +12,18 @@ WoW addon: save, switch, and share Cooldown Manager layout profiles.
 - **NEVER** call `EventRegistry:TriggerEvent()` or fire Blizzard internal events from addon code. Any Lua-level call into Blizzard's event/method system from addon context taints the execution, causing "secret value" errors in combat.
 - **NEVER** call methods directly on Blizzard UI frames (e.g. `viewer:RefreshData()`, `viewer:CacheLayoutSettings()`). This taints the frame's cached data.
 - **USE** Blizzard's C API functions (e.g. `C_CooldownViewer.SetLayoutData()`) — these are C-level and handle internal notifications without taint.
-- When LayoutManager Lua methods (`lm:RemoveLayout`, `lm:CreateLayoutsFromSerializedData`) are unavoidable, **always follow with `ReloadUI()`** — there is no way to refresh CooldownViewer frames from addon context without taint. The only clean path is a full UI reload.
-- **NEVER** use `GetLayoutData`/`SetLayoutData` round-trip to refresh viewers after Lua-level lm operations. `GetLayoutData` reads from the C-level store which is NOT updated by Lua lm calls. Use `lm:SaveLayouts()` instead — it serializes from the Lua LayoutManager and writes to C level.
-- Tainted values on Blizzard frame fields persist until overwritten by secure (C-level) code or `/reload`. The only way to clear them is through C API (`SetLayoutData` or `SaveLayouts`).
+- **Loading a layout** goes only through `ns.Apply` in `Apply.lua`. From 12.2 it calls `C_CooldownViewer.SetLayoutData(data, true)`: the game reloads its own layouts at once, and a scan on the 12.2 PTR (out of combat) found no new tainted key. Before 12.2 the call has no reload argument, so `ReloadUI()` must follow it.
+- Allowed reads on Blizzard's layout manager: `IsLoaded`, `EnumerateLayouts`, `GetActiveLayoutID`, `HasPendingChanges`. Never `GetCurrentSpecTag` (it stores a field) and never a method that changes layouts (`RemoveLayout`, `CreateLayoutsFromSerializedData`, `SaveLayouts`).
+- Tainted values on Blizzard frame fields persist until overwritten by secure (C-level) code or `/reload`.
 
 ### Lua Compatibility
 - WoW's Lua supports `goto`/`::label::` syntax, but `goto` **cannot jump over local variable declarations** into their scope. Use `if/else` blocks instead.
+
+### Tests
+- `busted` from the addon folder (Lua 5.1). `tests/game.lua` is a fake Cooldown Manager, `tests/encoding.lua` holds real base64, deflate and CBOR.
+
+### Look
+- Read `DESIGN.md` before a change in the window.
 
 ## Release Process
 

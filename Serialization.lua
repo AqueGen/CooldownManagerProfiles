@@ -1,610 +1,186 @@
 -- Copyright (c) 2026 AqueGen. All rights reserved. See LICENSE.
 local _, ns = ...
 
+local Blob = ns.Blob
 local LibDeflate = ns.LibDeflate
 
--- Export prefixes
-local PREFIX_PROFILE    = "CM2P:"  -- full global profile (all classes)
-local PREFIX_CLASS      = "CM2C:"  -- layouts for one class from a profile
-local PREFIX_LAYOUT     = "CM2L:"  -- single layout
-local PREFIX_TEMPLATE   = "CM2T:"  -- single template
-
 ---------------------------------------------------------------------------
--- Minimal Table Serializer
+-- Reading the CM2 strings that versions before 3.0 made
 ---------------------------------------------------------------------------
 
-local function serializeValue(val, depth)
-    depth = depth or 0
-    if depth > 20 then return "nil" end
+local MAX_DEPTH = 25
+local ESCAPES = { ['"'] = '"', ["\\"] = "\\", ["\n"] = "\n", n = "\n", r = "\r" }
+local WORDS = { ["true"] = true, ["false"] = false, ["1/0"] = math.huge, ["-1/0"] = -math.huge }
 
-    local t = type(val)
-    if t == "string" then
-        return string.format("%q", val)
-    elseif t == "number" then
-        if val ~= val then return "0" end
-        -- 1/0 instead of math.huge: deserializeValue runs in an empty env
-        -- where the math table does not exist.
-        if val == math.huge then return "1/0" end
-        if val == -math.huge then return "-1/0" end
-        return tostring(val)
-    elseif t == "boolean" then
-        return val and "true" or "false"
-    elseif t == "table" then
-        local parts = {}
-        local arrayLen = #val
-        for i = 1, arrayLen do
-            parts[#parts + 1] = serializeValue(val[i], depth + 1)
+local function readString(s, pos)
+    local parts = {}
+    while true do
+        local stop = s:find('["\\]', pos)
+        if not stop then error("open string") end
+        parts[#parts + 1] = s:sub(pos, stop - 1)
+        if s:sub(stop, stop) == '"' then return table.concat(parts), stop + 1 end
+        local digits = s:match("^%d%d?%d?", stop + 1)
+        if digits then
+            parts[#parts + 1] = string.char(tonumber(digits))
+            pos = stop + 1 + #digits
+        else
+            parts[#parts + 1] = ESCAPES[s:sub(stop + 1, stop + 1)] or error("bad escape")
+            pos = stop + 2
         end
-        for k, v in pairs(val) do
-            local skip = false
-            if type(k) == "number" and k >= 1 and k <= arrayLen and k == math.floor(k) then
-                skip = true
-            end
-            if not skip then
-                local key
-                if type(k) == "number" then
-                    key = "[" .. tostring(k) .. "]"
-                elseif type(k) == "string" then
-                    if k:match("^[%a_][%w_]*$") then
-                        key = k
-                    else
-                        key = "[" .. string.format("%q", k) .. "]"
-                    end
-                end
-                if key then
-                    parts[#parts + 1] = key .. "=" .. serializeValue(v, depth + 1)
-                end
-            end
-        end
-        return "{" .. table.concat(parts, ",") .. "}"
     end
-    return "nil"
 end
 
-local function deserializeValue(str)
-    if not str or str == "" then return nil end
-    local func, err = loadstring("return " .. str)
-    if not func then return nil end
-    setfenv(func, {})
-    local ok, result = pcall(func)
-    if ok then return result end
-    return nil
+local readValue
+
+local function readTable(s, pos, depth)
+    if depth > MAX_DEPTH then error("too deep") end
+    local t, nextIndex = {}, 1
+    while true do
+        if s:sub(pos, pos) == "}" then return t, pos + 1 end
+        local key, value
+        local name = s:match("^([%a_][%w_]*)=", pos)
+        if name then
+            key, pos = name, pos + #name + 1
+        elseif s:sub(pos, pos) == "[" then
+            key, pos = readValue(s, pos + 1, depth)
+            if type(key) ~= "string" and type(key) ~= "number" or s:sub(pos, pos + 1) ~= "]=" then error("bad key") end
+            pos = pos + 2
+        else
+            key, nextIndex = nextIndex, nextIndex + 1
+        end
+        value, pos = readValue(s, pos, depth)
+        t[key] = value
+        local separator = s:sub(pos, pos)
+        if separator == "," then pos = pos + 1 elseif separator ~= "}" then error("bad table") end
+    end
 end
 
-function ns.Serialize(tbl)
-    return serializeValue(tbl, 0)
+function readValue(s, pos, depth)
+    local first = s:sub(pos, pos)
+    if first == '"' then return readString(s, pos + 1) end
+    if first == "{" then return readTable(s, pos + 1, depth + 1) end
+    local word = s:match("^[^,}%]]+", pos)
+    if word == "nil" then return nil, pos + 3 end
+    local value = WORDS[word]
+    if value == nil then value = tonumber(word) or error("bad value") end
+    return value, pos + #word
 end
 
 function ns.Deserialize(str)
-    return deserializeValue(str)
+    local ok, value, stop = pcall(readValue, str, 1, 0)
+    if ok and stop == #str + 1 then return value end
 end
 
 ---------------------------------------------------------------------------
--- Encode / Decode Pipeline
+-- Import
 ---------------------------------------------------------------------------
 
-function ns.Encode(tbl)
-    local serialized = ns.Serialize(tbl)
-    if not serialized then return nil end
-    local compressed = LibDeflate:CompressDeflate(serialized)
-    if not compressed then return nil end
-    local encoded = LibDeflate:EncodeForPrint(compressed)
-    return encoded
+local UNKNOWN_TEXT = "This is not a layout string. Copy the whole text and paste it again."
+
+local function readCM2(str)
+    local packed = LibDeflate:DecodeForPrint(str:sub(6))
+    local text = packed and LibDeflate:DecompressDeflate(packed)
+    local t = text and ns.Deserialize(text)
+    if type(t) ~= "table" then return nil, UNKNOWN_TEXT end
+    if type(t.v) == "number" and t.v > 2 then return nil, "This text was made by a newer version. Update the addon." end
+    return t
 end
 
-function ns.Decode(str)
-    if not str or str == "" then return nil end
-    local decoded = LibDeflate:DecodeForPrint(str)
-    if not decoded then return nil end
-    local decompressed = LibDeflate:DecompressDeflate(decoded)
-    if not decompressed then return nil end
-    return ns.Deserialize(decompressed)
+local function text(value)
+    return type(value) == "string" and value ~= "" and value or nil
 end
 
----------------------------------------------------------------------------
--- Export: Global Profile (all classes)
----------------------------------------------------------------------------
+function ns.ReadImport(str)
+    str = (str or ""):match("^%s*(.-)%s*$")
+    local import = { entries = {}, skipped = 0 }
 
-function ns.ExportGlobalProfile(uuid)
-    local profile = ns.db.globalProfiles[uuid]
-    if not profile then return nil, "Profile not found." end
-
-    local layoutCount = 0
-    local layoutsOut = {}
-    for classToken, classLayouts in pairs(profile.layouts) do
-        layoutsOut[classToken] = {}
-        for i, entry in ipairs(classLayouts) do
-            layoutsOut[classToken][i] = {
-                name = entry.name,
-                spec = entry.spec,
-                data = entry.data,
-            }
-            layoutCount = layoutCount + 1
+    local function add(name, data)
+        local blob = Blob.Read(data)
+        if not blob or #blob.layouts == 0 then import.skipped = import.skipped + 1; return end
+        for _, layout in ipairs(blob.layouts) do
+            local class, spec = ns.TagInfo(layout.tag)
+            if ns.CLASS_TOKEN_SET[class] then
+                local own = #blob.layouts == 1 and text(name) or layout.name or spec
+                table.insert(import.entries, {
+                    class = class, name = ns.Shorten(own, 50), spec = spec,
+                    data = Blob.Write({ layouts = { layout }, active = {} }),
+                })
+            else
+                import.skipped = import.skipped + 1
+            end
+        end
+    end
+    local function addList(list)
+        for _, entry in ipairs(type(list) == "table" and list or {}) do
+            if type(entry) == "table" then add(entry.name, entry.data) end
         end
     end
 
-    if layoutCount == 0 then return nil, "Profile has no layouts." end
-
-    local payload = {
-        v = 2,
-        scope = "globalProfile",
-        name = profile.name,
-        description = profile.description,
-        layouts = layoutsOut,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_PROFILE .. encoded
-end
-
----------------------------------------------------------------------------
--- Export: Layouts for one class from a profile
----------------------------------------------------------------------------
-
-function ns.ExportProfileClass(uuid, classToken)
-    local profile = ns.db.globalProfiles[uuid]
-    if not profile then return nil, "Profile not found." end
-    local classLayouts = profile.layouts[classToken]
-    if not classLayouts or #classLayouts == 0 then
-        return nil, "No layouts for " .. classToken .. "."
-    end
-
-    local layoutsOut = {}
-    for i, entry in ipairs(classLayouts) do
-        layoutsOut[i] = {
-            name = entry.name,
-            spec = entry.spec,
-            data = entry.data,
-        }
-    end
-
-    local payload = {
-        v = 2,
-        scope = "classLayouts",
-        class = classToken,
-        profileName = profile.name,
-        layouts = layoutsOut,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_CLASS .. encoded
-end
-
----------------------------------------------------------------------------
--- Export: Single layout
----------------------------------------------------------------------------
-
-function ns.ExportSingleLayout(data, name, class, spec)
-    if not data or data == "" then return nil, "No data." end
-
-    local payload = {
-        v = 2,
-        scope = "singleLayout",
-        name = name or "Layout",
-        class = class or "UNKNOWN",
-        spec = spec,
-        data = data,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_LAYOUT .. encoded
-end
-
----------------------------------------------------------------------------
--- Export: Single template
----------------------------------------------------------------------------
-
-function ns.ExportTemplate(uuid)
-    local tmpl = ns.db.templateLibrary[uuid]
-    if not tmpl then return nil, "Template not found." end
-
-    local payload = {
-        v = 2,
-        scope = "template",
-        name = tmpl.name,
-        class = tmpl.class,
-        spec = tmpl.spec,
-        data = tmpl.data,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_TEMPLATE .. encoded
-end
-
----------------------------------------------------------------------------
--- Export: Preset Profile (all classes)
----------------------------------------------------------------------------
-
-function ns.ExportPresetProfile(presetId)
-    local preset = ns.presets[presetId]
-    if not preset then return nil, "Preset not found." end
-
-    local layoutCount = 0
-    local layoutsOut = {}
-    for classToken, classLayouts in pairs(preset.layouts) do
-        layoutsOut[classToken] = {}
-        for i, entry in ipairs(classLayouts) do
-            layoutsOut[classToken][i] = {
-                name = entry.name,
-                spec = entry.spec,
-                data = entry.data,
-            }
-            layoutCount = layoutCount + 1
-        end
-    end
-
-    if layoutCount == 0 then return nil, "Preset has no layouts." end
-
-    local payload = {
-        v = 2,
-        scope = "globalProfile",
-        name = preset.name,
-        description = preset.description,
-        layouts = layoutsOut,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_PROFILE .. encoded
-end
-
----------------------------------------------------------------------------
--- Export: Layouts for one class from a preset
----------------------------------------------------------------------------
-
-function ns.ExportPresetClass(presetId, classToken)
-    local preset = ns.presets[presetId]
-    if not preset then return nil, "Preset not found." end
-    local classLayouts = preset.layouts[classToken]
-    if not classLayouts or #classLayouts == 0 then
-        return nil, "No layouts for " .. classToken .. "."
-    end
-
-    local layoutsOut = {}
-    for i, entry in ipairs(classLayouts) do
-        layoutsOut[i] = {
-            name = entry.name,
-            spec = entry.spec,
-            data = entry.data,
-        }
-    end
-
-    local payload = {
-        v = 2,
-        scope = "classLayouts",
-        class = classToken,
-        profileName = preset.name,
-        layouts = layoutsOut,
-    }
-
-    local encoded = ns.Encode(payload)
-    if not encoded then return nil, "Failed to encode." end
-    return PREFIX_CLASS .. encoded
-end
-
----------------------------------------------------------------------------
--- Import: Auto-detect format
----------------------------------------------------------------------------
-
-local EXPORT_VERSION = 2
-
-local function decodePayload(str, what)
-    local decoded = ns.Decode(str:sub(6))
-    if not decoded then return nil, "Failed to decode " .. what .. " export." end
-    if type(decoded.v) == "number" and decoded.v > EXPORT_VERSION then
-        return nil, "This export was made with a newer version of CM Profiles. Update the addon."
-    end
-    return decoded
-end
-
-function ns.ImportString(str)
-    if not str then return nil, nil, "No string provided." end
-    str = str:match("^%s*(.-)%s*$")
-    if str == "" then return nil, nil, "Empty string." end
-
-    -- Raw CDM string (starts with version|data)
     if str:match("^%d+|") then
-        return { scope = "cdm", data = str }, "cdm", nil
+        local blob, reason = Blob.Read(str)
+        if not blob then return nil, reason end
+        add(nil, str)
+    elseif str:match("^CM2[PCLT]:") then
+        local t, reason = readCM2(str)
+        if not t then return nil, reason end
+        import.name = text(t.name) and str:sub(4, 4) == "P" and t.name or text(t.profileName)
+        if type(t.layouts) ~= "table" then
+            add(t.name, t.data)
+        elseif str:sub(4, 4) == "P" then
+            for _, class in ipairs(ns.CLASS_TOKENS) do addList(t.layouts[class]) end
+        else
+            addList(t.layouts)
+        end
+    else
+        return nil, UNKNOWN_TEXT
     end
-
-    -- Prefixed formats (5-char prefix)
-    if str:sub(1, 5) == PREFIX_PROFILE then
-        local decoded, err = decodePayload(str, "global profile")
-        if not decoded then return nil, nil, err end
-        return decoded, "globalProfile", nil
-    end
-
-    if str:sub(1, 5) == PREFIX_CLASS then
-        local decoded, err = decodePayload(str, "class")
-        if not decoded then return nil, nil, err end
-        return decoded, "classLayouts", nil
-    end
-
-    if str:sub(1, 5) == PREFIX_LAYOUT then
-        local decoded, err = decodePayload(str, "layout")
-        if not decoded then return nil, nil, err end
-        return decoded, "singleLayout", nil
-    end
-
-    if str:sub(1, 5) == PREFIX_TEMPLATE then
-        local decoded, err = decodePayload(str, "template")
-        if not decoded then return nil, nil, err end
-        return decoded, "template", nil
-    end
-
-    return nil, nil, "Unrecognized format. Paste a CDM string (1|...) or CM Profiles export."
+    if #import.entries == 0 then return nil, "There are no layouts in this text." end
+    return import
 end
 
---- Apply imported data
-function ns.ApplyImport(decoded, scope, targetProfileUUID)
-    if not decoded then return false, "No data." end
+local function position(uuid, entry)
+    return (ns.FindSetLayout(uuid, entry.class, entry.name, ns.EntryLayouts(entry)[1].tag))
+end
 
-    if scope == "globalProfile" then
-        -- Import as a new global profile with all class layouts
-        local name = decoded.name or "Imported Profile"
-        local uuid, err = ns.CreateGlobalProfile(name, decoded.description)
-        if not uuid then return false, err end
-
-        local profile = ns.db.globalProfiles[uuid]
-        local totalLayouts = 0
-
-        if decoded.layouts then
-            for classToken, classLayouts in pairs(decoded.layouts) do
-                profile.layouts[classToken] = {}
-                for _, entry in ipairs(classLayouts) do
-                    if entry.data and entry.data ~= "" then
-                        profile.layouts[classToken][#profile.layouts[classToken] + 1] = {
-                            name = entry.name or "Layout",
-                            spec = entry.spec,
-                            data = entry.data,
-                            created = time(),
-                            modified = time(),
-                        }
-                        totalLayouts = totalLayouts + 1
-                    end
-                end
-            end
-        end
-
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Imported profile '" .. name .. "' with " .. totalLayouts .. " layout(s)."
-
-    elseif scope == "classLayouts" then
-        -- Import class layouts into target profile, active profile, or create one
-        local classToken = decoded.class
-        if not classToken then return false, "No class specified." end
-
-        local activeUUID = targetProfileUUID
-            or (ns.GetActiveGlobalProfileUUID and ns.GetActiveGlobalProfileUUID())
-        if not activeUUID then
-            -- Create a new profile to hold the import
-            local uuid, err = ns.CreateGlobalProfile(decoded.profileName or "Imported")
-            if not uuid then return false, err end
-            activeUUID = uuid
-        end
-
-        local profile = ns.db.globalProfiles[activeUUID]
-        if not profile then return false, "Profile not found." end
-
-        if not profile.layouts[classToken] then profile.layouts[classToken] = {} end
-        local imported = 0
-
-        for _, entry in ipairs(decoded.layouts or {}) do
-            if entry.data and entry.data ~= "" then
-                profile.layouts[classToken][#profile.layouts[classToken] + 1] = {
-                    name = entry.name or "Layout",
-                    spec = entry.spec,
-                    data = entry.data,
-                    created = time(),
-                    modified = time(),
-                }
-                imported = imported + 1
-            end
-        end
-
-        profile.modified = time()
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Imported " .. imported .. " layout(s) for " .. classToken .. " into profile '" .. profile.name .. "'."
-
-    elseif scope == "singleLayout" or scope == "template" then
-        -- Import as a template into the library
-        local name = decoded.name or "Imported"
-        local class = decoded.class or "UNKNOWN"
-        local uuid, err = ns.AddTemplate(name, class, decoded.spec, decoded.data)
-        if not uuid then return false, err end
-        return true, "Imported template: " .. name .. " (" .. class .. ")"
+function ns.ImportConflicts(import, uuid)
+    local names = {}
+    for _, entry in ipairs(import.entries) do
+        if uuid and position(uuid, entry) then names[#names + 1] = entry.name end
     end
+    return names
+end
 
-    return false, "Unknown scope."
+function ns.ApplyImport(import, uuid, replace)
+    local set = ns.db.globalProfiles[uuid]
+    if not set then return false, "This set does not exist." end
+    for _, entry in ipairs(import.entries) do
+        local index = position(uuid, entry)
+        if index and replace then
+            local present = set.layouts[entry.class][index]
+            present.data, present.spec, present.modified = entry.data, entry.spec, time()
+        else
+            local name, n = entry.name, 2
+            while position(uuid, { class = entry.class, name = name, data = entry.data }) do
+                name, n = ("%s (%d)"):format(ns.Shorten(entry.name, 45), n), n + 1
+            end
+            set.layouts[entry.class] = set.layouts[entry.class] or {}
+            table.insert(set.layouts[entry.class], {
+                name = name, spec = entry.spec, data = entry.data, created = time(), modified = time(),
+            })
+        end
+    end
+    set.modified = time()
+    if ns.RefreshUI then ns.RefreshUI() end
+    return true, ("Imported %d layouts into %s."):format(#import.entries, set.name)
 end
 
 ---------------------------------------------------------------------------
--- Import Conflict Helpers
+-- Share
 ---------------------------------------------------------------------------
 
---- Find a global profile by name, return its UUID or nil
-function ns.FindGlobalProfileByName(name)
-    if not name then return nil end
-    for uuid, profile in pairs(ns.db.globalProfiles) do
-        if profile.name == name then return uuid end
-    end
-    return nil
-end
-
---- Find layer names that conflict between imported layouts and existing profile layouts
---- Returns a list of conflicting name strings
-function ns.FindConflictingLayerNames(profileUUID, classToken, importedLayouts)
-    local conflicts = {}
-    local profile = ns.db.globalProfiles[profileUUID]
-    if not profile then return conflicts end
-
-    local existing = profile.layouts[classToken]
-    if not existing or #existing == 0 then return conflicts end
-
-    local existingNames = {}
-    for _, entry in ipairs(existing) do
-        existingNames[entry.name] = true
-    end
-
-    local seen = {}
-    for _, entry in ipairs(importedLayouts or {}) do
-        local name = entry.name or "Layout"
-        if existingNames[name] and not seen[name] then
-            conflicts[#conflicts + 1] = name
-            seen[name] = true
-        end
-    end
-
-    return conflicts
-end
-
---- Copy decoded layouts into a profile table (shared helper)
-local function copyLayoutsIntoProfile(profile, decodedLayouts)
-    local totalLayouts = 0
-    if decodedLayouts then
-        for classToken, classLayouts in pairs(decodedLayouts) do
-            profile.layouts[classToken] = {}
-            for _, entry in ipairs(classLayouts) do
-                if entry.data and entry.data ~= "" then
-                    profile.layouts[classToken][#profile.layouts[classToken] + 1] = {
-                        name = entry.name or "Layout",
-                        spec = entry.spec,
-                        data = entry.data,
-                        created = time(),
-                        modified = time(),
-                    }
-                    totalLayouts = totalLayouts + 1
-                end
-            end
-        end
-    end
-    return totalLayouts
-end
-
---- Import a global profile with conflict resolution mode
---- mode: "copy" = create with " (Copy)" suffix, "overwrite" = replace existing
-function ns.ApplyImportProfile(decoded, mode, existingUUID)
-    if not decoded then return false, "No data." end
-
-    if mode == "copy" then
-        local name = (decoded.name or "Imported Profile") .. " (Copy)"
-        local uuid, err = ns.CreateGlobalProfile(name, decoded.description)
-        if not uuid then return false, err end
-
-        local profile = ns.db.globalProfiles[uuid]
-        local totalLayouts = copyLayoutsIntoProfile(profile, decoded.layouts)
-
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Imported profile '" .. name .. "' with " .. totalLayouts .. " layout(s)."
-
-    elseif mode == "overwrite" then
-        if not existingUUID then return false, "No existing profile to overwrite." end
-        local profile = ns.db.globalProfiles[existingUUID]
-        if not profile then return false, "Profile not found." end
-
-        profile.layouts = {}
-        if decoded.description and decoded.description ~= "" then
-            profile.description = decoded.description
-        end
-
-        local totalLayouts = copyLayoutsIntoProfile(profile, decoded.layouts)
-        profile.modified = time()
-
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Overwritten profile '" .. profile.name .. "' with " .. totalLayouts .. " layout(s)."
-    end
-
-    return false, "Invalid mode."
-end
-
---- Import class layouts with conflict resolution mode
---- mode: "copy" = append " (Copy)" to conflicting names, "overwrite" = replace matching layouts
-function ns.ApplyImportClassLayouts(decoded, profileUUID, mode)
-    if not decoded then return false, "No data." end
-    local classToken = decoded.class
-    if not classToken then return false, "No class specified." end
-
-    local profile = ns.db.globalProfiles[profileUUID]
-    if not profile then return false, "Profile not found." end
-
-    if not profile.layouts[classToken] then profile.layouts[classToken] = {} end
-    local existing = profile.layouts[classToken]
-
-    if mode == "copy" then
-        local existingNames = {}
-        for _, entry in ipairs(existing) do
-            existingNames[entry.name] = true
-        end
-
-        local imported = 0
-        for _, entry in ipairs(decoded.layouts or {}) do
-            if entry.data and entry.data ~= "" then
-                local name = entry.name or "Layout"
-                if existingNames[name] then
-                    local i = 2
-                    while existingNames[name .. " (" .. i .. ")"] do
-                        i = i + 1
-                    end
-                    name = name .. " (" .. i .. ")"
-                end
-                -- Reserve the resolved name so later entries in this same batch
-                -- don't collide onto it (otherwise two imports both become "X (2)").
-                existingNames[name] = true
-                existing[#existing + 1] = {
-                    name = name,
-                    spec = entry.spec,
-                    data = entry.data,
-                    created = time(),
-                    modified = time(),
-                }
-                imported = imported + 1
-            end
-        end
-
-        profile.modified = time()
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Imported " .. imported .. " layout(s) for " .. classToken .. " (copies created for conflicts)."
-
-    elseif mode == "overwrite" then
-        -- Build index of existing layouts by name for fast lookup
-        local nameIndex = {}
-        for i, entry in ipairs(existing) do
-            nameIndex[entry.name] = i
-        end
-
-        local imported, overwritten = 0, 0
-        for _, entry in ipairs(decoded.layouts or {}) do
-            if entry.data and entry.data ~= "" then
-                local name = entry.name or "Layout"
-                local idx = nameIndex[name]
-                if idx then
-                    -- Overwrite existing layout
-                    existing[idx].data = entry.data
-                    existing[idx].spec = entry.spec
-                    existing[idx].modified = time()
-                    overwritten = overwritten + 1
-                else
-                    -- Add as new
-                    existing[#existing + 1] = {
-                        name = name,
-                        spec = entry.spec,
-                        data = entry.data,
-                        created = time(),
-                        modified = time(),
-                    }
-                end
-                imported = imported + 1
-            end
-        end
-
-        profile.modified = time()
-        if ns.RefreshUI then ns.RefreshUI() end
-        return true, "Imported " .. imported .. " layout(s) for " .. classToken .. " (" .. overwritten .. " overwritten)."
-    end
-
-    return false, "Invalid mode."
+function ns.ShareString(entries)
+    local blob, reason = Blob.Put({ layouts = {}, active = {} }, entries, { limit = math.huge })
+    if not blob then return nil, reason end
+    blob.active = {}
+    return Blob.Write(blob)
 end
