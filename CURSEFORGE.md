@@ -36,7 +36,7 @@ The game gives each character 5 layouts and no way to use them on another charac
 
 ### One set on all characters
 
-Choose a set in Settings, and a character that does not have its layouts asks at login if it should load them.
+Choose a set in Settings. If a character is missing layouts from it, you are asked at login to load them.
 
 ### Commands
 

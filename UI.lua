@@ -400,7 +400,7 @@ end
 local function askDelete(what, detail, delete)
     open({ title = ("Delete \"%s\"?"):format(what), text = detail, yes = "Delete", accept = function()
         local ok, reason = delete()
-        return ok, ok and ("Deleted: %s."):format(what) or reason
+        return ok, ok and ("Deleted \"%s\"."):format(what) or reason
     end })
 end
 
@@ -428,7 +428,7 @@ end
 local function drawCurrent(blob, active)
     local count = blob and #blob.layouts or 0
     local spec = ns.CurrentTag() and select(2, ns.TagInfo(ns.CurrentTag())) or ""
-    openBox(("On this character: %s %s"):format(spec, className(ns.GetClassToken())), nil, ("%d of %d slots"):format(count, Blob.MAX_LAYOUTS))
+    openBox(("On this character: %s (%s)"):format(className(ns.GetClassToken()), spec), nil, ("%d of %d slots"):format(count, Blob.MAX_LAYOUTS))
     if not blob then
         noteRow("The Cooldown Manager is not loaded yet.")
     elseif not active then
@@ -612,6 +612,7 @@ local function readOnlyInput(parent, width)
         end
     end)
     input:HookScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    input:HookScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
     function input:Fill(text)
         self.value = text
         self:SetText((text:gsub("|", "||")))
@@ -630,7 +631,7 @@ local function describeImport()
         byClass[entry.class] = byClass[entry.class] + 1
     end
     local count = #import.entries
-    local text = count == 1 and ("1 layout: %s (%s %s)"):format(import.entries[1].name, import.entries[1].spec, className(order[1]))
+    local text = count == 1 and ("1 layout: %s (%s, %s)"):format(import.entries[1].name, className(order[1]), import.entries[1].spec)
         or #order == 1 and ("%d layouts for %s"):format(count, className(order[1]))
         or ("%d layouts for %d classes"):format(count, #order)
     if import.skipped > 0 then text = text .. (". %d cannot be read and will be left out"):format(import.skipped) end
@@ -813,10 +814,10 @@ pages.settings = {
     draw = function(self)
         cursor = 0
         openBox("One set on all my characters")
-        noteRow("A character that misses layouts of this set asks at login to load them.")
+        noteRow("If a character is missing layouts from this set, you are asked at login to load them.")
         local options = { { text = "Off (no set)", value = "" } }
         for _, option in ipairs(setOptions()) do options[#options + 1] = option end
-        for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = preset.name, value = preset.uuid } end
+        for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = "Ready-made by " .. preset.author, value = preset.uuid } end
         self.sync:SetOptions(options)
         self.sync:Select(ns.db.autoSyncProfile or "")
         place(self.sync, PAD, 4, 34)
