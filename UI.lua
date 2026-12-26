@@ -10,7 +10,7 @@ local TITLE_H, FOOTER_H, MENU_W = 30, 34, 108
 local GUTTER = 14
 local CONTENT_W = WIDTH - MENU_W - PAD - GUTTER - 6
 local INNER_W = CONTENT_W - 2 * PAD
-local BUTTON_W = { Load = 62, ["Load all"] = 62, Share = 50, Rename = 58, Delete = 52, ["Share all"] = 62, ["Rename set"] = 78, ["Delete set"] = 72 }
+local BUTTON_W = { Load = 46, ["Load all"] = 62, Share = 50, Copy = 46, Rename = 58, Delete = 52, ["Share all"] = 62, ["Rename set"] = 78, ["Delete set"] = 72 }
 local NEW_SET = "new"
 
 local frame, scroll, content, dialog
@@ -153,6 +153,7 @@ local function layoutRow(name, sub, buttons, highlight)
     row.name:SetText(name)
     row.sub:ClearAllPoints()
     row.sub:SetPoint("TOPLEFT", PAD, -21)
+    row.sub:SetWordWrap(false)
     row.sub:SetText(sub)
     row.sub:SetTextColor(unpack(highlight and T.selLabel or T.muted))
     local used = setButtons(row, buttons, -8)
@@ -167,6 +168,7 @@ local function noteRow(text)
     row.sub:ClearAllPoints()
     row.sub:SetPoint("TOPLEFT", PAD, -4)
     row.sub:SetWidth(INNER_W)
+    row.sub:SetWordWrap(true)
     row.sub:SetText(text)
     row.sub:SetTextColor(unpack(T.muted))
     setButtons(row, {}, 0)
@@ -239,12 +241,14 @@ local function setOptions(withNew)
     return options
 end
 
-local function defaultSet()
+local function defaultSet(except)
     local char = ns.charKey and ns.db.characters[ns.charKey]
     local uuid = char and char.activeGlobalProfile
-    if uuid and ns.GetGlobalProfile(uuid) then return uuid end
-    local first = ns.GetGlobalProfileList()[1]
-    return first and first.uuid or NEW_SET
+    if uuid and uuid ~= except and ns.GetGlobalProfile(uuid) then return uuid end
+    for _, set in ipairs(ns.GetGlobalProfileList()) do
+        if set.uuid ~= except then return set.uuid end
+    end
+    return NEW_SET
 end
 
 local function open(ask)
@@ -255,8 +259,8 @@ local function open(ask)
     dialog.yes:SetText(ask.yes)
     dialog.name:SetText(ask.name or "")
     if ask.pickSet then
-        dialog.uuid = defaultSet()
-        dialog.hasSets = dialog.uuid ~= NEW_SET
+        dialog.uuid = defaultSet(ask.from)
+        dialog.hasSets = #ns.GetGlobalProfileList() > 0
         dialog.set:SetOptions(setOptions(true))
         dialog.set:Select(dialog.uuid)
         dialog.setName:SetText(dialog.hasSets and "" or "My layouts")
@@ -344,11 +348,18 @@ local function classOptions()
     return options
 end
 
-local function share(title, entries)
+local function share(title, entries, scope)
+    if #entries == 0 then return say(false, "There is nothing to share here.") end
     local text, reason = ns.ShareString(entries)
     if not text then return say(false, reason) end
-    shared = { title = title, text = text, count = #entries }
+    shared = { title = title, text = text, count = #entries, scope = scope }
     ns.ShowPage("share")
+end
+
+local function shareSet(set, class, all)
+    local own, every = ns.SetEntries(set, class), ns.SetEntries(set, class, true)
+    share(("%s (%s)"):format(set.isPreset and set.author or set.name, all and "all classes" or className(class)), all and every or own,
+        #every > #own and { set = set, class = class, all = all })
 end
 
 local function askLoadSet(set)
@@ -411,6 +422,10 @@ local function askRename(old, rename)
     end })
 end
 
+local function askCopy(entry, from)
+    open({ title = ("Copy \"%s\" to a set"):format(entry.name), pickSet = true, from = from, yes = "Copy", accept = function(_, uuid) return ns.CopyToSet(uuid, entry) end })
+end
+
 local function openCooldownManager()
     if InCombatLockdown() then return say(false, "The Cooldown Manager cannot be opened in combat.") end
     if ns.EnsureCDMLoaded() then CooldownViewerSettings:Show() end
@@ -421,7 +436,7 @@ local function describe(tag, name, own, active, shown)
     local named = (shown or name) == spec
     if not own then return named and "" or spec end
     if active and active.tag == tag and active.name == name then return named and "In use" or spec .. ", in use", true end
-    if tag ~= ns.CurrentTag() then return named and "For another spec" or spec .. ", for another spec" end
+    if tag ~= ns.CurrentTag() then return named and "For another spec" or spec .. ", other spec" end
     return named and "For your spec" or spec
 end
 
@@ -463,7 +478,7 @@ local function drawSet(set, own, active)
     local buttons = {}
     if #entries > 0 then
         if own then buttons[1] = { text = "Load all", click = function() askLoadSet(set) end } end
-        buttons[#buttons + 1] = { text = "Share all", click = function() share(set.name, entries) end }
+        buttons[#buttons + 1] = { text = "Share all", click = function() shareSet(set, class) end }
     end
     if set.isPreset then
         buttons[#buttons + 1] = { text = "Copy to my sets", width = 104, click = function()
@@ -485,7 +500,10 @@ local function drawSet(set, own, active)
         local first = ns.EntryLayouts(entry)[1]
         local row = {}
         if own and first then row[1] = { text = "Load", click = function() run(ns.LoadLayout, set.uuid, class, entry) end } end
-        if first then row[#row + 1] = { text = "Share", click = function() share(entry.name, { entry }) end } end
+        if first then
+            row[#row + 1] = { text = "Share", click = function() share(entry.name, { entry }) end }
+            row[#row + 1] = { text = "Copy", click = function() askCopy(entry, set.uuid) end }
+        end
         if not set.isPreset then
             row[#row + 1] = { text = "Rename", click = function()
                 askRename(entry.name, function(name) return ns.RenameLayoutInProfile(set.uuid, class, i, name) end)
@@ -514,12 +532,7 @@ local function drawTemplates(own, active)
         if first and own then row[1] = { text = "Load", click = function() run(ns.LoadTemplate, template.uuid) end } end
         if first then
             row[#row + 1] = { text = "Share", click = function() share(template.name, { template }) end }
-            row[#row + 1] = { text = "Add to set", width = 72, click = function()
-                open({ title = ("Add \"%s\" to a set"):format(template.name), pickSet = true, yes = "Add", accept = function(_, uuid)
-                    local ok, reason = ns.AddTemplateToProfile(uuid, template.uuid)
-                    return ok, ok and ("Added to %s."):format(ns.GetGlobalProfile(uuid).name) or reason
-                end })
-            end }
+            row[#row + 1] = { text = "Copy", click = function() askCopy(template) end }
         end
         row[#row + 1] = { text = "Delete", click = function()
             askDelete(template.name, "The template goes away for every character. Copies of it in your sets stay.", function() return ns.DeleteTemplate(template.uuid) end)
@@ -642,6 +655,9 @@ pages.share = {
     title = "Share",
     build = function(self)
         self.out = readOnlyInput(content, INNER_W)
+        self.scope = UI.Segments(content, { { text = "This class", value = "class" }, { text = "All classes", value = "all" } }, 200, 22, function(value)
+            shareSet(shared.scope.set, shared.scope.class, value == "all")
+        end)
 
         self.well = CreateFrame("Frame", nil, content, "BackdropTemplate")
         self.well:SetSize(INNER_W, 83)
@@ -709,7 +725,7 @@ pages.share = {
             self.paste:ClearFocus()
             ns.RefreshUI()
         end)
-        self.parts = { self.out, self.well, self.intoLabel, self.into, self.setName, self.mode, self.modeLabel, self.go }
+        self.parts = { self.out, self.scope, self.well, self.intoLabel, self.into, self.setName, self.mode, self.modeLabel, self.go }
     end,
     show = function(self)
         for _, part in ipairs(self.parts) do part:Hide() end
@@ -720,7 +736,11 @@ pages.share = {
         self:show()
         if shared then
             openBox(("Share: %s"):format(shared.title))
-            noteRow("Press Ctrl+C to copy the text, then send it. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import takes only the first one."))
+            noteRow("Press Ctrl+C to copy the text. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import reads only the first layout."))
+            if shared.scope then
+                self.scope:Select(shared.scope.all and "all" or "class")
+                place(self.scope, PAD, 6, 36)
+            end
             place(self.out, PAD, 2, 32)
             if self.shown ~= shared then
                 self.shown = shared
@@ -800,7 +820,7 @@ pages.settings = {
             ns.db.autoSyncProfile = value ~= "" and value or nil
             ns.RefreshUI()
         end)
-        self.muted = checkbox("Do not ask on this character", ns.SetAutoSyncMuted)
+        self.muted = checkbox("Don't ask again on this character", ns.SetAutoSyncMuted)
         self.minimap = checkbox("Show the minimap button", function(on)
             ns.db.settings.showMinimap = on
             ns.UpdateMinimapIcon()
@@ -814,7 +834,7 @@ pages.settings = {
     draw = function(self)
         cursor = 0
         openBox("One set on all my characters")
-        noteRow("If a character is missing layouts from this set, you are asked at login to load them.")
+        noteRow("You are asked at login to load this set if this character is missing layouts from it or the set has changed. If you answer \"Don't ask again\", the box below gets ticked.")
         local options = { { text = "Off (no set)", value = "" } }
         for _, option in ipairs(setOptions()) do options[#options + 1] = option end
         for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = "Ready-made by " .. preset.author, value = preset.uuid } end
@@ -837,7 +857,6 @@ pages.settings = {
         noteRow(("The ready-made layouts are by %s. Website (press Ctrl+C to copy):"):format(preset.author))
         self.link:Fill(preset.url)
         place(self.link, PAD, 2, 32)
-        noteRow("|cFF4C8FD9Made|r |cFFFFD700in Ukraine|r")
         closeBox()
     end,
 }
@@ -913,9 +932,12 @@ local function build()
     frame.undo = UI.Button(frame, "Undo last load", 100)
     frame.undo:SetPoint("BOTTOMRIGHT", -PAD, 6)
     frame.undo:SetScript("OnClick", function() run(ns.Undo) end)
+    local made = newText(frame, "GameFontHighlightSmall", T.muted)
+    made:SetPoint("LEFT", frame, "BOTTOMLEFT", PAD, FOOTER_H / 2)
+    made:SetText("|cFF4C8FD9Made|r |cFFFFD700in Ukraine|r")
     frame.message = newText(frame, "GameFontHighlightSmall", T.text)
-    frame.message:SetPoint("LEFT", frame, "BOTTOMLEFT", PAD, FOOTER_H / 2)
-    frame.message:SetPoint("RIGHT", frame.undo, "LEFT", -GAP, 0)
+    frame.message:SetPoint("LEFT", frame, "BOTTOMLEFT", MENU_W + PAD, FOOTER_H / 2)
+    frame.message:SetPoint("RIGHT", frame.undo, "LEFT", -2 * GAP, 0)
     frame.message:SetMaxLines(2)
 
     scroll = UI.ScrollFrame(frame)

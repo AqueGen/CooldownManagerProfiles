@@ -179,14 +179,6 @@ function ns.GetTemplateList()
     return list
 end
 
-function ns.AddTemplateToProfile(profileUUID, templateUUID)
-    local template = ns.db.templateLibrary[templateUUID]
-    if not template then return false, "Template not found." end
-    local first = ns.EntryLayouts(template)[1]
-    if not first then return false, "This template cannot be read." end
-    return ns.AddLayoutToProfile(profileUUID, ns.TagInfo(first.tag), template.name, template.spec, template.data, templateUUID)
-end
-
 ---------------------------------------------------------------------------
 -- Sets (account-wide, layouts by class)
 ---------------------------------------------------------------------------
@@ -259,27 +251,14 @@ function ns.GetGlobalProfile(uuid)
     return ns.db.globalProfiles[uuid]
 end
 
---- Add a layout directly to a profile (copies data)
-function ns.AddLayoutToProfile(profileUUID, class, name, spec, data, sourceTemplate)
-    local profile = ns.db.globalProfiles[profileUUID]
-    if not profile then return false, "Profile not found." end
-    if not class or not ns.CLASS_TOKEN_SET[class] then return false, "Invalid class." end
-    if not data or data == "" then return false, "No data." end
-
-    if not profile.layouts[class] then profile.layouts[class] = {} end
-    local layouts = profile.layouts[class]
-
-    layouts[#layouts + 1] = {
-        name = name or "Layout",
-        spec = spec,
-        sourceTemplate = sourceTemplate,
-        data = data,
-        created = time(),
-        modified = time(),
-    }
-    profile.modified = time()
-    if ns.RefreshUI then ns.RefreshUI() end
-    return true
+--- Copy one layout of any set, or an old template, into a set of the player
+function ns.CopyToSet(uuid, entry)
+    local first = ns.EntryLayouts(entry)[1]
+    if not first then return false, "This layout cannot be read." end
+    local class, spec = ns.TagInfo(first.tag)
+    local ok, reason, stored = ns.ApplyImport({ entries = { { class = class, name = entry.name, spec = spec, data = entry.data } } }, uuid)
+    if not ok then return false, reason end
+    return true, ("Copied \"%s\" to %s."):format(stored[1].entry.name, ns.db.globalProfiles[uuid].name)
 end
 
 --- Remove a layout from a profile

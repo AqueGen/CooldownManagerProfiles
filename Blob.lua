@@ -157,7 +157,7 @@ function Blob.Put(blob, entries, opts)
 
     local limit = opts.limit or Blob.MAX_LAYOUTS
     if #result.layouts > limit then
-        return nil, ("The game holds %d layouts and this makes %d. Delete one in the Cooldown Manager first."):format(limit, #result.layouts)
+        return nil, ("This needs %d layouts, the game holds %d. Delete %d in the Cooldown Manager first."):format(#result.layouts, limit, #result.layouts - limit)
     end
     return result
 end

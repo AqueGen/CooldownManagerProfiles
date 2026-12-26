@@ -189,6 +189,19 @@ end
 -- Share
 ---------------------------------------------------------------------------
 
+function ns.SetEntries(set, ownClass, all)
+    local classes, entries = { ownClass }, {}
+    for _, class in ipairs(all and ns.CLASS_TOKENS or {}) do
+        if class ~= ownClass then classes[#classes + 1] = class end
+    end
+    for _, class in ipairs(classes) do
+        for _, entry in ipairs(set.layouts[class] or {}) do
+            if ns.EntryLayouts(entry)[1] then entries[#entries + 1] = entry end
+        end
+    end
+    return entries
+end
+
 function ns.ShareString(entries)
     local blob, reason = Blob.Put({ layouts = {}, active = {} }, entries, { limit = math.huge })
     if not blob then return nil, reason end
