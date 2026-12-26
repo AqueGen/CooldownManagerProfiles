@@ -97,7 +97,7 @@ function ns.Apply(request, reloadNow)
         if request.before then request.before() end
         if request.done then request.done() end
         if ns.RefreshUI then ns.RefreshUI() end
-        return true, ("\"%s\" is already in use."):format(request.label)
+        return true, ("\"%s\" is already on this character."):format(request.label)
     end
     if not ns.HOT_LOAD and not reloadNow then
         StaticPopup_Show("CMP_RELOAD", request.label, nil, request)

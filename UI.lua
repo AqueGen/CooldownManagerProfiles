@@ -10,7 +10,7 @@ local TITLE_H, FOOTER_H, MENU_W = 30, 34, 108
 local GUTTER = 14
 local CONTENT_W = WIDTH - MENU_W - PAD - GUTTER - 6
 local INNER_W = CONTENT_W - 2 * PAD
-local BUTTON_W = { Load = 62, ["Load all"] = 62, Share = 50, Rename = 58, Delete = 52 }
+local BUTTON_W = { Load = 62, ["Load all"] = 62, Share = 50, Rename = 58, Delete = 52, ["Share all"] = 62, ["Rename set"] = 78, ["Delete set"] = 72 }
 local NEW_SET = "new"
 
 local frame, scroll, content, dialog
@@ -463,7 +463,7 @@ local function drawSet(set, own, active)
     local buttons = {}
     if #entries > 0 then
         if own then buttons[1] = { text = "Load all", click = function() askLoadSet(set) end } end
-        buttons[#buttons + 1] = { text = "Share", click = function() share(set.name, entries) end }
+        buttons[#buttons + 1] = { text = "Share all", click = function() share(set.name, entries) end }
     end
     if set.isPreset then
         buttons[#buttons + 1] = { text = "Copy to my sets", width = 104, click = function()
@@ -471,10 +471,10 @@ local function drawSet(set, own, active)
             say(uuid, uuid and ("Copied to %s."):format(ns.GetGlobalProfile(uuid).name) or reason)
         end }
     else
-        buttons[#buttons + 1] = { text = "Rename", click = function()
+        buttons[#buttons + 1] = { text = "Rename set", click = function()
             askRename(set.name, function(name) return ns.RenameGlobalProfile(set.uuid, name) end)
         end }
-        buttons[#buttons + 1] = { text = "Delete", click = function()
+        buttons[#buttons + 1] = { text = "Delete set", click = function()
             askDelete(set.name, "The set and all its layouts go away for every character." .. otherClasses(set), function() return ns.DeleteGlobalProfile(set.uuid) end)
         end }
     end
@@ -563,6 +563,7 @@ pages.layouts = {
         self.label:SetPoint("TOPLEFT", 2, -5)
         self.class = UI.Dropdown(content, classOptions(), 160, 22, function(value)
             shownClass = value
+            frame.message:SetText("")
             ns.RefreshUI()
         end)
         self.class:SetPoint("TOPLEFT", 42, 0)
@@ -581,7 +582,7 @@ pages.layouts = {
             drawCurrent(blob, active)
         else
             openBox("Layouts for another class")
-            noteRow("Here you can share, rename and delete layouts. To load them, log in on a character of this class.")
+            noteRow("To load these layouts, log in on a character of this class.")
             closeBox()
         end
         local sets = ns.GetGlobalProfileList()
@@ -642,7 +643,7 @@ pages.share = {
         self.out = readOnlyInput(content, INNER_W)
 
         self.well = CreateFrame("Frame", nil, content, "BackdropTemplate")
-        self.well:SetSize(INNER_W, 84)
+        self.well:SetSize(INNER_W, 83)
         self.well:SetBackdrop(UI.FLAT)
         self.well:SetBackdropColor(unpack(T.well))
         self.well:SetBackdropBorderColor(unpack(T.control))
@@ -720,7 +721,8 @@ pages.share = {
             openBox(("Share: %s"):format(shared.title))
             noteRow("Press Ctrl+C to copy the text, then send it. " .. (shared.count == 1 and "Blizzard's own import can read it too." or "Blizzard's own import takes only the first one."))
             place(self.out, PAD, 2, 32)
-            if self.out.value ~= shared.text then
+            if self.shown ~= shared then
+                self.shown = shared
                 self.out:Fill(shared.text)
                 focused = self.out
             end
@@ -757,12 +759,12 @@ pages.share = {
 
             local conflicts = self.uuid ~= NEW_SET and ns.ImportConflicts(import, self.uuid) or {}
             if #conflicts > 0 then
+                noteRow("Already in this set: " .. table.concat(conflicts, ", ") .. ".")
                 self.modeLabel:SetParent(box)
                 self.modeLabel:ClearAllPoints()
                 self.modeLabel:SetPoint("TOPLEFT", PAD, -(box.height + 7))
                 self.modeLabel:Show()
                 place(self.mode, PAD + 80, 2, 30)
-                noteRow("Already in this set: " .. table.concat(conflicts, ", ") .. ".")
             end
             place(self.go, PAD, 4, 32)
         end
@@ -811,7 +813,7 @@ pages.settings = {
     draw = function(self)
         cursor = 0
         openBox("One set on all my characters")
-        noteRow("Choose a set, and a character that does not have its layouts asks at login if it should load them.")
+        noteRow("A character that misses layouts of this set asks at login to load them.")
         local options = { { text = "Off (no set)", value = "" } }
         for _, option in ipairs(setOptions()) do options[#options + 1] = option end
         for _, preset in ipairs(ns.GetPresetProfileList()) do options[#options + 1] = { text = preset.name, value = preset.uuid } end
@@ -907,7 +909,7 @@ local function build()
         pages[key].nav = entry
     end
 
-    frame.undo = UI.Button(frame, "Undo", 60)
+    frame.undo = UI.Button(frame, "Undo last load", 100)
     frame.undo:SetPoint("BOTTOMRIGHT", -PAD, 6)
     frame.undo:SetScript("OnClick", function() run(ns.Undo) end)
     frame.message = newText(frame, "GameFontHighlightSmall", T.text)
