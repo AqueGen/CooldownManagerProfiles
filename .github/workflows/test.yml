@@ -1,0 +1,19 @@
+name: tests
+
+on: [push, pull_request]
+
+jobs:
+  lua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leafo/gh-actions-lua@v10
+        with:
+          luaVersion: "5.1"
+      - uses: leafo/gh-actions-luarocks@v4
+      - name: Install busted
+        run: luarocks install busted
+      - name: Syntax-check every shipped file
+        run: find . -type f -name '*.lua' -not -path './tests/*' -not -path './.lua/*' -not -path './.luarocks/*' -print0 | xargs -0 luac -p
+      - name: Unit tests
+        run: busted
