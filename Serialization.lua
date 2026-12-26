@@ -91,7 +91,8 @@ local function text(value)
 end
 
 function ns.ReadImport(str)
-    str = (str or ""):match("^%s*(.-)%s*$")
+    -- An edit box doubles a pasted pipe, and the game copies "|n" as a line break.
+    str = (str or ""):match("^%s*(.-)%s*$"):gsub("||", "|"):gsub("^(%d+)\r?\n", "%1|n")
     local import = { entries = {}, skipped = 0 }
 
     local function add(name, data)

@@ -224,7 +224,8 @@ local function layoutDialog()
     put(dialog.setLabel, dialog.set, ask.pickSet ~= nil and dialog.hasSets)
     put(dialog.setNameLabel, dialog.setName, ask.pickSet ~= nil and dialog.uuid == NEW_SET)
 
-    local text = type(ask.text) == "function" and ask.text(dialog.name:GetText(), dialog.uuid) or ask.text
+    local text = ask.text
+    if type(text) == "function" then text = text(dialog.name:GetText(), dialog.uuid) end
     dialog.text:SetText(text or "")
     dialog.text:SetPoint("TOPLEFT", PAD, -(y + 2))
     if text then y = y + math.ceil(dialog.text:GetStringHeight()) + 12 end
@@ -605,14 +606,14 @@ local function readOnlyInput(parent, width)
     input:SetMaxLetters(0)
     input:SetScript("OnTextChanged", function(self, typed)
         if typed then
-            self:SetText(self.value or "")
+            self:Fill(self.value or "")
             self:HighlightText()
         end
     end)
     input:HookScript("OnEditFocusGained", function(self) self:HighlightText() end)
     function input:Fill(text)
         self.value = text
-        self:SetText(text)
+        self:SetText((text:gsub("|", "||")))
         self:SetCursorPosition(0)
     end
     return input
@@ -713,6 +714,7 @@ pages.share = {
     end,
     draw = function(self)
         cursor = 0
+        local focused = self.out:HasFocus() and self.out or self.paste:HasFocus() and self.paste or self.setName:HasFocus() and self.setName
         self:show()
         if shared then
             openBox(("Share: %s"):format(shared.title))
@@ -720,7 +722,7 @@ pages.share = {
             place(self.out, PAD, 2, 32)
             if self.out.value ~= shared.text then
                 self.out:Fill(shared.text)
-                self.out:SetFocus()
+                focused = self.out
             end
             closeBox()
         end
@@ -770,6 +772,7 @@ pages.share = {
             noteRow("Open Layouts and press Share next to a layout or a set. The text appears here, ready to copy.")
             closeBox()
         end
+        if focused and focused:IsVisible() then focused:SetFocus() end
     end,
 }
 

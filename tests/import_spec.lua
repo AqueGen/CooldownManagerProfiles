@@ -103,6 +103,17 @@ describe("ReadImport", function()
         end
     end)
 
+    it("reads a text the way the edit box gives it", function()
+        local plain = layout("Raid", HOLY)
+        assert.equal(1, #ns.ReadImport((plain:gsub("|", "||"))).entries)
+        local seen
+        local read = ns.Blob.Read
+        ns.Blob.Read = function(s) seen = s return read(plain) end
+        ns.ReadImport("1\nABC")
+        ns.Blob.Read = read
+        assert.equal("1|nABC", seen)
+    end)
+
     it("splits a string of the game with several layouts", function()
         local import = ns.ReadImport(str({ 5, {}, { [HOLY] = { { { 1 } } }, [PROT] = { [2] = { { 2 } } } }, { "A" } }))
         assert.equal(2, #import.entries)
